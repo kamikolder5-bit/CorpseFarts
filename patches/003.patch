@@ -1,0 +1,19 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -229,11 +229,11 @@
+ 				}
+ 				auto* obj = static_cast<RE::TESObjectREFR*>(r.get());
+ 				const RE::BSFixedString nodeName(node.c_str());
+-				CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString(texture.c_str()), false));
+-				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0xFFFFFF), false));
+-				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(0), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0), false));
+-				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(1), static_cast<std::int32_t>(-1), 1.0f, false));
+-				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), alpha, false));
++				CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString(texture.c_str()), false));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0xFFFFFF), false));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(0), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0), false));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(1), static_cast<std::int32_t>(-1), 1.0f, false));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), static_cast<float>(alpha), false));
+ 			});
+ 
+ 			// 3) aplicar
