@@ -1,0 +1,38 @@
+diff -rN -U2 a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 16:29:34.958887363 -0500
++++ b/fw/main.cpp	2026-12-08 16:29:34.960544587 -0500
+@@ -281,4 +281,19 @@
+ 	void TellSkyrimNet(RE::Actor* a, const std::string& a_text);
+ 
++	// SkyrimNet: the given actor speaks/reacts to the narration right away
++	void NarrateBy(RE::Actor* a_speaker, const std::string& a_text)
++	{
++		if (!FW::skyrimNet) {
++			return;
++		}
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a_speaker), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "DirectNarration", args, cb);
++	}
++
+ 	// SKSE mod event for SkyrimNet YAML triggers: event_name "FearWet_Accident",
+ 	// str_arg = follower_pee | follower_soiled | enemy_pee | enemy_soiled | player_soiled | clean
+@@ -396,6 +411,12 @@
+ 				text = std::format("{} wet herself from {}. There is a visible wet patch and the smell of urine.", name, a_reason);
+ 			}
+-			TellSkyrimNet(a, text);
+-			SendFWEvent(a, enemy ? (poop ? "enemy_soiled" : "enemy_pee") : (poop ? "follower_soiled" : "follower_pee"));
++			if (enemy) {
++				TellSkyrimNet(a, text);
++				SendFWEvent(a, poop ? "enemy_soiled" : "enemy_pee");
++			} else {
++				// the follower herself reacts out loud to what just happened to her
++				NarrateBy(a, "*" + text + " " + name + " reacts out loud to what just happened to her.*");
++				SendFWEvent(a, poop ? "follower_soiled" : "follower_pee");
++			}
+ 		});
+ 	}
