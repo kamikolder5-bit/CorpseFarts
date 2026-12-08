@@ -1,0 +1,243 @@
+diff -rN -U2 a/fw/Menu.cpp b/fw/Menu.cpp
+--- a/fw/Menu.cpp	2026-12-08 14:28:27.008582466 -0500
++++ b/fw/Menu.cpp	2026-12-08 14:28:27.009928830 -0500
+@@ -15,5 +15,7 @@
+ 		int  chance;
+ 	};
+-	UiTrigger ui_t[5];
++	UiTrigger   ui_t[5];
++	int         ui_mode = 0;
++	std::string ui_msg;
+ 	int       ui_lowPct, ui_cd, ui_alpha, ui_slot, ui_peeH, ui_poopH, ui_minH, ui_maxH, ui_waterS, ui_pShockCh;
+ 	bool      ui_soil, ui_net, ui_tPee, ui_tPoop, ui_water, ui_dnb, ui_pShock;
+@@ -85,5 +87,38 @@
+ 	void __stdcall Render()
+ 	{
+-		ImGui::TextWrapped("Only affects your female followers. Uses Private Needs - Orgasm: keep PNO NPC wetself ON and turn off PNO's own NPC/follower excretion.");
++		ImGui::TextWrapped("Uses Private Needs - Orgasm: keep PNO NPC wetself ON and turn off PNO's own NPC/follower excretion.");
++
++		ImGui::SeparatorText("Who is affected");
++		ui_mode = FW::targetMode.load();
++		bool modeChanged = ImGui::RadioButton("Female followers##m0", &ui_mode, 0);
++		ImGui::SameLine();
++		modeChanged |= ImGui::RadioButton("Only NPCs on the list##m1", &ui_mode, 1);
++		ImGui::SameLine();
++		modeChanged |= ImGui::RadioButton("Followers + list##m2", &ui_mode, 2);
++		if (modeChanged) {
++			FW::targetMode = ui_mode;
++			FW::SaveSettings();
++		}
++		if (ImGui::Button("Add NPC (crosshair or console selection)##add")) {
++			ui_msg = FW::AddTargetNpc();
++		}
++		if (!ui_msg.empty()) {
++			ImGui::TextWrapped("%s", ui_msg.c_str());
++		}
++		const auto list = FW::GetNpcList();
++		if (list.empty()) {
++			ImGui::TextDisabled("The NPC list is empty.");
++		}
++		for (std::size_t i = 0; i < list.size(); ++i) {
++			ImGui::PushID(static_cast<int>(i));
++			if (ImGui::SmallButton("Remove")) {
++				FW::RemoveNpc(i);
++				ImGui::PopID();
++				break;
++			}
++			ImGui::SameLine();
++			ImGui::Text("%s  (%s)", list[i].name.c_str(), list[i].file.c_str());
++			ImGui::PopID();
++		}
+ 
+ 		for (int i = 0; i < 5; ++i) {
+diff -rN -U2 a/fw/Settings.h b/fw/Settings.h
+--- a/fw/Settings.h	2026-12-08 14:28:27.008539195 -0500
++++ b/fw/Settings.h	2026-12-08 14:28:27.009863478 -0500
+@@ -52,4 +52,17 @@
+ 	inline std::atomic<bool> skyrimNet{ true };
+ 
++	// Who is affected: 0 = female followers, 1 = only the NPC list, 2 = followers + NPC list
++	inline std::atomic<int> targetMode{ 0 };
++
++	struct ListedNpc
++	{
++		std::string   file;     // plugin of the NPC base record
++		std::uint32_t localId;  // FormID without load order
++		std::string   name;
++	};
++	std::vector<ListedNpc> GetNpcList();
++	std::string            AddTargetNpc();  // crosshair or console-selected NPC; returns a status message
++	void                   RemoveNpc(std::size_t a_index);
++
+ 	void LoadSettings();
+ 	void SaveSettings();
+diff -rN -U2 a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 14:28:27.008595649 -0500
++++ b/fw/main.cpp	2026-12-08 14:28:27.009941808 -0500
+@@ -70,4 +70,43 @@
+ 	}
+ 
++	// Specific NPC list (saved in the ini as Npc = Plugin.esp|hexid|name)
++	std::mutex                     g_listLock;
++	std::vector<FW::ListedNpc>     g_npcList;
++	std::unordered_set<RE::FormID> g_npcIds;  // resolved base FormIDs
++
++	void ResolveNpcList()
++	{
++		auto dh = RE::TESDataHandler::GetSingleton();
++		std::scoped_lock l(g_listLock);
++		g_npcIds.clear();
++		if (!dh) {
++			return;
++		}
++		for (auto& n : g_npcList) {
++			if (auto npc = dh->LookupForm<RE::TESNPC>(n.localId, n.file)) {
++				g_npcIds.insert(npc->GetFormID());
++			}
++		}
++	}
++
++	bool IsListed(RE::Actor* a)
++	{
++		auto base = a->GetActorBase();
++		std::scoped_lock l(g_listLock);
++		return base && g_npcIds.contains(base->GetFormID());
++	}
++
++	bool IsTarget(RE::Actor* a)
++	{
++		switch (FW::targetMode.load()) {
++		case 1:
++			return IsListed(a);
++		case 2:
++			return IsFollower(a) || IsListed(a);
++		default:
++			return IsFollower(a);
++		}
++	}
++
+ 	bool Eligible(RE::Actor* a)
+ 	{
+@@ -85,5 +124,5 @@
+ 			return false;
+ 		}
+-		return IsFollower(a);
++		return IsTarget(a);
+ 	}
+ 
+@@ -667,4 +706,6 @@
+ 			}
+ 			logger::info("Dirt and Blood found: {}", g_dnbSoap != nullptr);
++			ResolveNpcList();
++			logger::info("NPC list: {} entries", g_npcIds.size());
+ 
+ 			g_soilCount = 0;
+@@ -712,4 +753,65 @@
+ namespace FW
+ {
++	std::vector<ListedNpc> GetNpcList()
++	{
++		std::scoped_lock l(g_listLock);
++		return g_npcList;
++	}
++
++	std::string AddTargetNpc()
++	{
++		RE::NiPointer<RE::TESObjectREFR> ref;
++		if (auto pick = RE::CrosshairPickData::GetSingleton()) {
++			ref = pick->target.get();
++		}
++		if (!ref || !ref->As<RE::Actor>()) {
++			ref = RE::Console::GetSelectedRef();
++		}
++		auto a = ref ? ref->As<RE::Actor>() : nullptr;
++		if (!a || a->IsPlayerRef()) {
++			return "No NPC found: look at her (crosshair) or click her in the console (~) first.";
++		}
++		if (a->IsChild()) {
++			return "Children can't be added.";
++		}
++		auto base = a->GetActorBase();
++		if (!base || base->GetSex() != RE::SEX::kFemale) {
++			return "Only women can be added.";
++		}
++		auto file = base->GetFile(0);
++		if (!file || base->GetFormID() >= 0xFF000000) {
++			return "This NPC is generated by the game and can't be saved.";
++		}
++		const std::uint32_t local = file->IsLight() ? (base->GetFormID() & 0xFFF) : (base->GetFormID() & 0xFFFFFF);
++		std::string         name = a->GetDisplayFullName();
++		std::replace(name.begin(), name.end(), '|', ' ');
++		{
++			std::scoped_lock l(g_listLock);
++			for (auto& n : g_npcList) {
++				if (n.localId == local && n.file == file->GetFilename()) {
++					return name + " is already on the list.";
++				}
++			}
++			g_npcList.push_back({ std::string(file->GetFilename()), local, name });
++		}
++		ResolveNpcList();
++		SaveSettings();
++		logger::info("Added to NPC list: {} ({} {:X})", name, file->GetFilename(), local);
++		return "Added: " + name;
++	}
++
++	void RemoveNpc(std::size_t a_index)
++	{
++		{
++			std::scoped_lock l(g_listLock);
++			if (a_index >= g_npcList.size()) {
++				return;
++			}
++			g_npcList.erase(g_npcList.begin() + static_cast<std::ptrdiff_t>(a_index));
++		}
++		ResolveNpcList();
++		SaveSettings();
++	}
++
+ 	void LoadSettings()
+ 	{
+@@ -726,5 +828,22 @@
+ 			}
+ 			const auto k = Trim(line.substr(0, eq));
+-			int        v = 0;
++			if (k == "Npc") {
++				const auto val = Trim(line.substr(eq + 1));
++				const auto p1 = val.find('|');
++				const auto p2 = p1 == std::string::npos ? p1 : val.find('|', p1 + 1);
++				if (p1 != std::string::npos) {
++					try {
++						FW::ListedNpc n;
++						n.file = Trim(val.substr(0, p1));
++						n.localId = static_cast<std::uint32_t>(std::stoul(val.substr(p1 + 1, p2 == std::string::npos ? std::string::npos : p2 - p1 - 1), nullptr, 16));
++						n.name = p2 == std::string::npos ? "" : Trim(val.substr(p2 + 1));
++						std::scoped_lock l(g_listLock);
++						g_npcList.push_back(std::move(n));
++					} catch (...) {
++					}
++				}
++				continue;
++			}
++			int v = 0;
+ 			try {
+ 				v = std::stoi(Trim(line.substr(eq + 1)));
+@@ -756,4 +875,5 @@
+ 			else if (k == "iCooldownSec") cooldownSec = std::clamp(v, 0, 3600);
+ 			else if (k == "bSkyrimNet") skyrimNet = v != 0;
++			else if (k == "iTargetMode") targetMode = std::clamp(v, 0, 2);
+ 		}
+ 	}
+@@ -788,5 +908,11 @@
+ 		  << "iPoopHours = " << poopHours.load() << "\n"
+ 		  << "iCooldownSec = " << cooldownSec.load() << "\n"
+-		  << "bSkyrimNet = " << int(skyrimNet.load()) << "\n";
++		  << "bSkyrimNet = " << int(skyrimNet.load()) << "\n"
++		  << "iTargetMode = " << targetMode.load() << "\n";
++		f << "\n[NPCs]\n";
++		std::scoped_lock l(g_listLock);
++		for (auto& n : g_npcList) {
++			f << "Npc = " << n.file << "|" << std::format("{:X}", n.localId) << "|" << n.name << "\n";
++		}
+ 	}
+ }
