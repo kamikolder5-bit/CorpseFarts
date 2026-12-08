@@ -1,0 +1,44 @@
+name: Compilar CorpseFarts
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extraer codigo (ultimo payload)
+        shell: bash
+        run: |
+          d=$(ls -d payload/*/ | sort | tail -1)
+          echo "Usando $d"
+          cat "$d"part*.b64 | tr -d "\r\n " | base64 -d | tar xz
+          curl -fsSL -o src/SKSEMenuFramework.h https://raw.githubusercontent.com/Thiago099/SKSE-Menu-Framework-2-Example/cd1f277200b7f7a4740ab039115a6e629014a102/include/SKSEMenuFramework.h
+          echo "77a5efc37211f188baeba396f37ee4be340f792a5216356954b4596abb28184d  src/SKSEMenuFramework.h" | sha256sum -c
+          git clone https://github.com/CharmedBaryon/CommonLibSSE-NG.git lib/commonlibsse-ng
+          git -C lib/commonlibsse-ng checkout b93280e832f263dbef44e44cbe2936622a02f91a
+
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Configurar
+        run: xmake f -m releasedbg -y
+
+      - name: Compilar
+        run: xmake -y -v
+
+      - name: Armar el mod
+        shell: bash
+        run: |
+          mkdir -p dist/SKSE/Plugins
+          cp build/windows/x64/releasedbg/CorpseFarts.dll dist/SKSE/Plugins/
+          cp build/windows/x64/releasedbg/CorpseFarts.pdb dist/SKSE/Plugins/ || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CorpseFarts-mod
+          path: dist/
