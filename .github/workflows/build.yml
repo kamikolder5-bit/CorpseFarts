@@ -16,6 +16,7 @@ jobs:
           d=$(ls -d payload/*/ | sort | tail -1)
           echo "Usando $d"
           cat "$d"part*.b64 | tr -d "\r\n " | base64 -d | tar xz
+          sed -i 's/RE::BSVisitControl/RE::BSVisit::BSVisitControl/g' src/main.cpp
           curl -fsSL -o src/SKSEMenuFramework.h https://raw.githubusercontent.com/Thiago099/SKSE-Menu-Framework-2-Example/cd1f277200b7f7a4740ab039115a6e629014a102/include/SKSEMenuFramework.h
           echo "77a5efc37211f188baeba396f37ee4be340f792a5216356954b4596abb28184d  src/SKSEMenuFramework.h" | sha256sum -c
           git clone https://github.com/CharmedBaryon/CommonLibSSE-NG.git lib/commonlibsse-ng
