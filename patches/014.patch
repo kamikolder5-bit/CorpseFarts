@@ -1,0 +1,672 @@
+diff -rN -U2 a/ac/Counter.h b/ac/Counter.h
+--- a/ac/Counter.h	1969-12-31 19:00:00.000000000 -0500
++++ b/ac/Counter.h	2026-12-08 18:37:39.450616383 -0500
+@@ -0,0 +1,27 @@
++#pragma once
++
++namespace AC
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/AccidentCounter.ini";
++
++	inline std::atomic<bool> countFollowers{ true };
++	inline std::atomic<bool> countNpcs{ true };
++	inline std::atomic<bool> skyrimNet{ true };
++
++	inline constexpr int kCatFollower = 0;
++	inline constexpr int kCatNpc = 1;
++
++	struct Entry
++	{
++		std::string   name;
++		std::uint32_t pee = 0;
++		std::uint32_t poop = 0;
++		std::uint8_t  category = kCatFollower;
++	};
++
++	std::vector<Entry> GetEntries();  // sorted by total, highest first
++	void               Reset(int a_category);  // -1 = everything
++	void               LoadSettings();
++	void               SaveSettings();
++	void               RegisterMenu();
++}
+diff -rN -U2 a/ac/Menu.cpp b/ac/Menu.cpp
+--- a/ac/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/ac/Menu.cpp	2026-12-08 18:37:39.450627727 -0500
+@@ -0,0 +1,75 @@
++// Accident Counter menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Counter.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	bool ui_fol = true, ui_npc = true, ui_net = true;
++
++	void Toggle(const char* a_label, bool& a_ui, std::atomic<bool>& a_setting)
++	{
++		a_ui = a_setting.load();
++		if (ImGui::Checkbox(a_label, &a_ui)) {
++			a_setting = a_ui;
++			AC::SaveSettings();
++		}
++	}
++
++	void List(const std::vector<AC::Entry>& a_entries, int a_cat, const char* a_title, const char* a_resetId)
++	{
++		ImGui::SeparatorText(a_title);
++		std::uint32_t sumPee = 0, sumPoop = 0;
++		bool          any = false;
++		for (auto& e : a_entries) {
++			if (e.category != a_cat) {
++				continue;
++			}
++			any = true;
++			sumPee += e.pee;
++			sumPoop += e.poop;
++			ImGui::BulletText("%s:  pee %u  |  poop %u  |  total %u", e.name.c_str(), e.pee, e.poop, e.pee + e.poop);
++		}
++		if (!any) {
++			ImGui::TextDisabled("No accidents yet.");
++			return;
++		}
++		ImGui::Text("All together:  pee %u  |  poop %u  |  total %u", sumPee, sumPoop, sumPee + sumPoop);
++		if (ImGui::SmallButton(a_resetId)) {
++			AC::Reset(a_cat);
++		}
++	}
++
++	void __stdcall Render()
++	{
++		ImGui::TextWrapped("Counts FearWet accidents (pee and poop separately). Saved with your game.");
++		Toggle("Count followers##fol", ui_fol, AC::countFollowers);
++		ImGui::SameLine();
++		Toggle("Count NPCs##npc", ui_npc, AC::countNpcs);
++		Toggle("Tell SkyrimNet the count##net", ui_net, AC::skyrimNet);
++
++		const auto entries = AC::GetEntries();
++		List(entries, AC::kCatFollower, "Followers", "Reset followers##rf");
++		List(entries, AC::kCatNpc, "NPCs", "Reset NPCs##rn");
++	}
++}
++
++namespace AC
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Accident Counter");
++		SKSEMenuFramework::AddSectionItem("Counter", Render);
++		logger::info("Menu registered");
++	}
++}
+diff -rN -U2 a/ac/main.cpp b/ac/main.cpp
+--- a/ac/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/ac/main.cpp	2026-12-08 18:37:39.450635593 -0500
+@@ -0,0 +1,278 @@
++// Accident Counter: counts FearWet accidents (pee and poop separately) for followers and NPCs.
++// Listens to the SKSE mod event "FearWet_Accident" (num_arg: 1 = pee, 2 = poop, 3 = both).
++#include <unordered_map>
++
++#include "Counter.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	std::mutex                                g_lock;
++	std::unordered_map<RE::FormID, AC::Entry> g_entries;
++	RE::TESFaction*                           g_followerFaction = nullptr;
++
++	constexpr RE::FormID kCurrentFollowerFaction = 0x5C84E;
++
++	bool IsFollower(RE::Actor* a)
++	{
++		return a->IsPlayerTeammate() || (g_followerFaction && a->IsInFaction(g_followerFaction));
++	}
++
++	std::string Ordinal(std::uint32_t n)
++	{
++		const char* suf = "th";
++		if (n % 100 < 11 || n % 100 > 13) {
++			switch (n % 10) {
++			case 1:
++				suf = "st";
++				break;
++			case 2:
++				suf = "nd";
++				break;
++			case 3:
++				suf = "rd";
++				break;
++			default:
++				break;
++			}
++		}
++		return std::to_string(n) + suf;
++	}
++
++	void TellSkyrimNet(RE::Actor* a, const std::string& a_text)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("accident_count"), RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, cb);
++	}
++
++	void OnAccident(RE::Actor* a, bool a_pee, bool a_poop)
++	{
++		if (!a || a->IsPlayerRef() || (!a_pee && !a_poop)) {
++			return;
++		}
++		const bool    follower = IsFollower(a);
++		const std::uint8_t cat = follower ? AC::kCatFollower : AC::kCatNpc;
++		if ((follower && !AC::countFollowers) || (!follower && !AC::countNpcs)) {
++			return;
++		}
++		const std::string name = a->GetDisplayFullName();
++		std::uint32_t     pee = 0, poop = 0;
++		{
++			std::scoped_lock l(g_lock);
++			auto& e = g_entries[a->GetFormID()];
++			e.name = name;
++			e.category = cat;
++			if (a_pee) {
++				++e.pee;
++			}
++			if (a_poop) {
++				++e.poop;
++			}
++			pee = e.pee;
++			poop = e.poop;
++		}
++		const std::uint32_t total = pee + poop;
++		logger::info("{} ({}): pee {}, poop {}", name, follower ? "follower" : "npc", pee, poop);
++		if (AC::skyrimNet) {
++			std::string text;
++			if (total <= 1) {
++				text = std::format("This is the first accident {} has had.", name);
++			} else {
++				text = std::format("This is already the {} accident {} has had: she has wet herself {} times and soiled herself {} times so far.", Ordinal(total), name, pee, poop);
++			}
++			TellSkyrimNet(a, text);
++		}
++	}
++
++	class ModEventSink : public RE::BSTEventSink<SKSE::ModCallbackEvent>
++	{
++	public:
++		RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* e, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
++		{
++			if (!e || e->eventName != "FearWet_Accident" || !e->sender) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			const std::string_view kind = e->strArg.c_str();
++			if (!kind.starts_with("follower_")) {  // no enemies, no player, no "clean"
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			const int  flags = static_cast<int>(e->numArg + 0.5f);
++			const bool pee = flags & 1;
++			const bool poop = (flags & 2) || (flags == 0 && kind == "follower_soiled");
++			OnAccident(e->sender->As<RE::Actor>(), pee || flags == 0, poop);
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++	ModEventSink g_sink;
++
++	// Save data in the SKSE co-save
++	constexpr std::uint32_t kSerID = 'ACNT';
++	constexpr std::uint32_t kSerData = 'DATA';
++
++	void OnSave(SKSE::SerializationInterface* a_intfc)
++	{
++		std::scoped_lock l(g_lock);
++		if (!a_intfc->OpenRecord(kSerData, 1)) {
++			return;
++		}
++		a_intfc->WriteRecordData(static_cast<std::uint32_t>(g_entries.size()));
++		for (auto& [id, e] : g_entries) {
++			a_intfc->WriteRecordData(id);
++			a_intfc->WriteRecordData(e.pee);
++			a_intfc->WriteRecordData(e.poop);
++			a_intfc->WriteRecordData(e.category);
++			const auto len = static_cast<std::uint32_t>(std::min<std::size_t>(e.name.size(), 256));
++			a_intfc->WriteRecordData(len);
++			if (len) {
++				a_intfc->WriteRecordData(e.name.data(), len);
++			}
++		}
++	}
++
++	void OnLoad(SKSE::SerializationInterface* a_intfc)
++	{
++		std::uint32_t type, version, length;
++		while (a_intfc->GetNextRecordInfo(type, version, length)) {
++			if (type != kSerData) {
++				continue;
++			}
++			std::uint32_t n = 0;
++			a_intfc->ReadRecordData(n);
++			std::scoped_lock l(g_lock);
++			g_entries.clear();
++			for (std::uint32_t i = 0; i < n; ++i) {
++				RE::FormID    id = 0, newId = 0;
++				AC::Entry     e;
++				std::uint32_t len = 0;
++				a_intfc->ReadRecordData(id);
++				a_intfc->ReadRecordData(e.pee);
++				a_intfc->ReadRecordData(e.poop);
++				a_intfc->ReadRecordData(e.category);
++				a_intfc->ReadRecordData(len);
++				if (len > 256) {
++					break;
++				}
++				e.name.resize(len);
++				if (len) {
++					a_intfc->ReadRecordData(e.name.data(), len);
++				}
++				g_entries[a_intfc->ResolveFormID(id, newId) ? newId : id] = std::move(e);
++			}
++			logger::info("Loaded {} entries", g_entries.size());
++		}
++	}
++
++	void OnRevert(SKSE::SerializationInterface*)
++	{
++		std::scoped_lock l(g_lock);
++		g_entries.clear();
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
++			if (auto src = SKSE::GetModCallbackEventSource()) {
++				src->AddEventSink(&g_sink);
++			}
++			AC::RegisterMenu();
++			logger::info("Listening for FearWet accidents");
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) {
++			return;
++		}
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "AccidentCounter.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		const auto b = s.find_first_not_of(" \t\r\n");
++		const auto e = s.find_last_not_of(" \t\r\n");
++		return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
++	}
++}
++
++namespace AC
++{
++	std::vector<Entry> GetEntries()
++	{
++		std::vector<Entry> out;
++		{
++			std::scoped_lock l(g_lock);
++			for (auto& [id, e] : g_entries) {
++				out.push_back(e);
++			}
++		}
++		std::sort(out.begin(), out.end(), [](const Entry& x, const Entry& y) { return x.pee + x.poop > y.pee + y.poop; });
++		return out;
++	}
++
++	void Reset(int a_category)
++	{
++		std::scoped_lock l(g_lock);
++		std::erase_if(g_entries, [&](const auto& kv) { return a_category < 0 || kv.second.category == a_category; });
++		logger::info("Reset category {}", a_category);
++	}
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) {
++				continue;
++			}
++			const auto k = Trim(line.substr(0, eq));
++			const bool v = Trim(line.substr(eq + 1)) != "0";
++			if (k == "bCountFollowers") countFollowers = v;
++			else if (k == "bCountNpcs") countNpcs = v;
++			else if (k == "bSkyrimNet") skyrimNet = v;
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) {
++			logger::warn("Could not save {}", kIniPath);
++			return;
++		}
++		f << "[General]\n"
++		  << "bCountFollowers = " << int(countFollowers.load()) << "\n"
++		  << "bCountNpcs = " << int(countNpcs.load()) << "\n"
++		  << "bSkyrimNet = " << int(skyrimNet.load()) << "\n";
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	logger::info("Accident Counter loaded");
++	AC::LoadSettings();
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	if (auto ser = SKSE::GetSerializationInterface()) {
++		ser->SetUniqueID(kSerID);
++		ser->SetSaveCallback(OnSave);
++		ser->SetLoadCallback(OnLoad);
++		ser->SetRevertCallback(OnRevert);
++	}
++	return true;
++}
+diff -rN -U2 a/fw/Menu.cpp b/fw/Menu.cpp
+--- a/fw/Menu.cpp	2026-12-08 18:37:39.448647192 -0500
++++ b/fw/Menu.cpp	2026-12-08 18:37:39.450390121 -0500
+@@ -112,34 +112,8 @@
+ 	}
+ 
+-	void CountsUi()
+-	{
+-		ImGui::SeparatorText("Accident counter");
+-		const auto counts = FW::GetCounts();
+-		static const char* kHeaders[] = { "Followers", "NPCs", "Player" };
+-		for (int cat = 0; cat < 3; ++cat) {
+-			ImGui::Text("%s", kHeaders[cat]);
+-			bool any = false;
+-			for (auto& c : counts) {
+-				if (c.category != cat) {
+-					continue;
+-				}
+-				any = true;
+-				ImGui::BulletText("%s:  %u total  (pee %u, poop %u)", c.name.c_str(), c.pee + c.poop, c.pee, c.poop);
+-			}
+-			if (!any) {
+-				ImGui::TextDisabled("  No accidents yet.");
+-			}
+-		}
+-		if (ImGui::Button("Reset counter##resetcnt")) {
+-			FW::ResetCounts();
+-		}
+-	}
+-
+ 	void __stdcall Render()
+ 	{
+ 		ImGui::TextWrapped("Uses Private Needs - Orgasm: keep PNO NPC wetself ON and turn off PNO's own NPC/follower excretion.");
+ 
+-		CountsUi();
+-
+ 		ImGui::SeparatorText("Who is affected");
+ 		ui_mode = FW::targetMode.load();
+diff -rN -U2 a/fw/Settings.h b/fw/Settings.h
+--- a/fw/Settings.h	2026-12-08 18:37:39.448604021 -0500
++++ b/fw/Settings.h	2026-12-08 18:37:39.450336681 -0500
+@@ -71,18 +71,4 @@
+ 	void                   RemoveNpc(int a_list, std::size_t a_index);
+ 
+-	// Accident counter (saved with the game)
+-	inline constexpr int kCatFollower = 0;
+-	inline constexpr int kCatNpc = 1;
+-	inline constexpr int kCatPlayer = 2;
+-	struct AccidentCount
+-	{
+-		std::string   name;
+-		std::uint32_t pee = 0;
+-		std::uint32_t poop = 0;
+-		std::uint8_t  category = kCatFollower;
+-	};
+-	std::vector<AccidentCount> GetCounts();  // sorted by total, highest first
+-	void                       ResetCounts();
+-
+ 	void LoadSettings();
+ 	void SaveSettings();
+diff -rN -U2 a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 18:37:39.448658156 -0500
++++ b/fw/main.cpp	2026-12-08 18:37:39.450563896 -0500
+@@ -281,53 +281,4 @@
+ 	void TellSkyrimNet(RE::Actor* a, const std::string& a_text);
+ 
+-	// Accident counter
+-	std::mutex                                                g_countLock;
+-	std::unordered_map<RE::FormID, FW::AccidentCount>         g_counts;
+-
+-	// Adds one accident and returns this character's new total
+-	std::uint32_t CountAccident(RE::Actor* a, bool a_pee, bool a_poop, std::uint8_t a_cat)
+-	{
+-		std::scoped_lock l(g_countLock);
+-		auto& c = g_counts[a->GetFormID()];
+-		c.name = a->GetDisplayFullName();
+-		c.category = a_cat;
+-		if (a_pee) {
+-			++c.pee;
+-		}
+-		if (a_poop) {
+-			++c.poop;
+-		}
+-		return c.pee + c.poop;
+-	}
+-
+-	std::string Ordinal(std::uint32_t n)
+-	{
+-		const char* suf = "th";
+-		if (n % 100 < 11 || n % 100 > 13) {
+-			switch (n % 10) {
+-			case 1:
+-				suf = "st";
+-				break;
+-			case 2:
+-				suf = "nd";
+-				break;
+-			case 3:
+-				suf = "rd";
+-				break;
+-			default:
+-				break;
+-			}
+-		}
+-		return std::to_string(n) + suf;
+-	}
+-
+-	std::string CountNote(const std::string& a_name, std::uint32_t a_total)
+-	{
+-		if (a_total <= 1) {
+-			return " This is the first time " + a_name + " has had an accident like this.";
+-		}
+-		return " This is already the " + Ordinal(a_total) + " accident " + a_name + " has had.";
+-	}
+-
+ 	// SkyrimNet: the given actor speaks/reacts to the narration right away
+ 	void NarrateBy(RE::Actor* a_speaker, const std::string& a_text)
+@@ -347,10 +298,11 @@
+ 	// SKSE mod event for SkyrimNet YAML triggers: event_name "FearWet_Accident",
+ 	// str_arg = follower_pee | follower_soiled | enemy_pee | enemy_soiled | player_soiled | clean
+-	void SendFWEvent(RE::Actor* a, const char* a_kind)
++	// num_arg: 1 = peed, 2 = pooped, 3 = both. Always sent (Accident Counter listens to it).
++	void SendFWEvent(RE::Actor* a, const char* a_kind, bool a_pee = false, bool a_poop = false)
+ 	{
+-		if (!FW::skyrimNet || !a) {
++		if (!a) {
+ 			return;
+ 		}
+-		SKSE::ModCallbackEvent ev{ "FearWet_Accident", a_kind, 0.0f, a };
++		SKSE::ModCallbackEvent ev{ "FearWet_Accident", a_kind, static_cast<float>((a_pee ? 1 : 0) + (a_poop ? 2 : 0)), a };
+ 		if (auto source = SKSE::GetModCallbackEventSource()) {
+ 			source->SendEvent(&ev);
+@@ -460,13 +412,11 @@
+ 				text = std::format("{} wet herself from {}. There is a visible wet patch and the smell of urine.", name, a_reason);
+ 			}
+-			const std::uint32_t total = CountAccident(a, pee, poop, enemy || !IsFollower(a) ? FW::kCatNpc : FW::kCatFollower);
+-			text += CountNote(name, total);
+ 			if (enemy) {
+ 				TellSkyrimNet(a, text);
+-				SendFWEvent(a, poop ? "enemy_soiled" : "enemy_pee");
++				SendFWEvent(a, poop ? "enemy_soiled" : "enemy_pee", pee, poop);
+ 			} else {
+ 				// the follower herself reacts out loud to what just happened to her
+ 				NarrateBy(a, "*" + text + " " + name + " reacts out loud to what just happened to her.*");
+-				SendFWEvent(a, poop ? "follower_soiled" : "follower_pee");
++				SendFWEvent(a, poop ? "follower_soiled" : "follower_pee", pee, poop);
+ 			}
+ 		});
+@@ -531,8 +481,6 @@
+ 							ApplySoil(handle);
+ 							logger::info("Player shocked -> pee + stain");
+-							const std::string pname = p->GetDisplayFullName();
+-							const std::uint32_t total = CountAccident(p, true, true, FW::kCatPlayer);
+-							TellSkyrimNet(p, std::format("{} was electrocuted and lost control: wet and soiled themselves, with a visible brown stain and a foul smell.", pname) + CountNote(pname, total));
+-							SendFWEvent(p, "player_soiled");
++							TellSkyrimNet(p, std::format("{} was electrocuted and lost control: wet and soiled themselves, with a visible brown stain and a foul smell.", p->GetDisplayFullName()));
++							SendFWEvent(p, "player_soiled", true, true);
+ 						});
+ 					}).detach();
+@@ -759,56 +707,7 @@
+ 	constexpr std::uint32_t kSerID = 'FWET';
+ 	constexpr std::uint32_t kSerSoil = 'SOIL';
+-	constexpr std::uint32_t kSerCount = 'CNTS';
+-
+-	void SaveCounts(SKSE::SerializationInterface* a_intfc)
+-	{
+-		std::scoped_lock l(g_countLock);
+-		if (!a_intfc->OpenRecord(kSerCount, 1)) {
+-			return;
+-		}
+-		a_intfc->WriteRecordData(static_cast<std::uint32_t>(g_counts.size()));
+-		for (auto& [id, c] : g_counts) {
+-			a_intfc->WriteRecordData(id);
+-			a_intfc->WriteRecordData(c.pee);
+-			a_intfc->WriteRecordData(c.poop);
+-			a_intfc->WriteRecordData(c.category);
+-			const auto len = static_cast<std::uint32_t>(std::min<std::size_t>(c.name.size(), 256));
+-			a_intfc->WriteRecordData(len);
+-			if (len) {
+-				a_intfc->WriteRecordData(c.name.data(), len);
+-			}
+-		}
+-	}
+-
+-	void LoadCounts(SKSE::SerializationInterface* a_intfc)
+-	{
+-		std::uint32_t n = 0;
+-		a_intfc->ReadRecordData(n);
+-		std::scoped_lock l(g_countLock);
+-		g_counts.clear();
+-		for (std::uint32_t i = 0; i < n; ++i) {
+-			RE::FormID        id = 0, newId = 0;
+-			FW::AccidentCount c;
+-			std::uint32_t     len = 0;
+-			a_intfc->ReadRecordData(id);
+-			a_intfc->ReadRecordData(c.pee);
+-			a_intfc->ReadRecordData(c.poop);
+-			a_intfc->ReadRecordData(c.category);
+-			a_intfc->ReadRecordData(len);
+-			if (len > 256) {
+-				break;
+-			}
+-			c.name.resize(len);
+-			if (len) {
+-				a_intfc->ReadRecordData(c.name.data(), len);
+-			}
+-			g_counts[a_intfc->ResolveFormID(id, newId) ? newId : id] = std::move(c);
+-		}
+-		logger::info("Accident counts loaded: {}", g_counts.size());
+-	}
+ 
+ 	void OnSave(SKSE::SerializationInterface* a_intfc)
+ 	{
+-		SaveCounts(a_intfc);
+ 		std::scoped_lock l(g_lock);
+ 		if (!a_intfc->OpenRecord(kSerSoil, 1)) {
+@@ -828,8 +727,4 @@
+ 		std::uint32_t type, version, length;
+ 		while (a_intfc->GetNextRecordInfo(type, version, length)) {
+-			if (type == kSerCount) {
+-				LoadCounts(a_intfc);
+-				continue;
+-			}
+ 			if (type != kSerSoil) {
+ 				continue;
+@@ -855,8 +750,4 @@
+ 	void OnRevert(SKSE::SerializationInterface*)
+ 	{
+-		{
+-			std::scoped_lock lc(g_countLock);
+-			g_counts.clear();
+-		}
+ 		std::scoped_lock l(g_lock);
+ 		g_soiled.clear();
+@@ -933,24 +824,4 @@
+ namespace FW
+ {
+-	std::vector<AccidentCount> GetCounts()
+-	{
+-		std::vector<AccidentCount> out;
+-		{
+-			std::scoped_lock l(g_countLock);
+-			for (auto& [id, c] : g_counts) {
+-				out.push_back(c);
+-			}
+-		}
+-		std::sort(out.begin(), out.end(), [](const AccidentCount& x, const AccidentCount& y) { return x.pee + x.poop > y.pee + y.poop; });
+-		return out;
+-	}
+-
+-	void ResetCounts()
+-	{
+-		std::scoped_lock l(g_countLock);
+-		g_counts.clear();
+-		logger::info("Accident counter reset");
+-	}
+-
+ 	std::vector<ListedNpc> GetNpcList(int a_list)
+ 	{
+diff -rN -U2 a/xmake.lua b/xmake.lua
+--- a/xmake.lua	2026-12-08 18:37:39.448679580 -0500
++++ b/xmake.lua	2026-12-08 18:37:39.450649484 -0500
+@@ -41,2 +41,17 @@
+     add_includedirs("fw", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Accident Counter (cuenta los accidentes de FearWet)
++target("AccidentCounter")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "AccidentCounter",
++        author = "CorpseFarts",
++        description = "Counts FearWet accidents for followers and NPCs"
++    })
++
++    add_files("ac/**.cpp")
++    add_headerfiles("ac/**.h")
++    add_includedirs("ac", "src")
++    set_pcxxheader("src/pch.h")
