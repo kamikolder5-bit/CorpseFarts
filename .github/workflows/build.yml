@@ -44,6 +44,9 @@ jobs:
           cp build/windows/x64/releasedbg/CorpseFarts.pdb dist/SKSE/Plugins/ || true
           cp build/windows/x64/releasedbg/FearWet.dll fearwet/SKSE/Plugins/
           cp build/windows/x64/releasedbg/FearWet.pdb fearwet/SKSE/Plugins/ || true
+          mkdir -p counter/SKSE/Plugins
+          cp build/windows/x64/releasedbg/AccidentCounter.dll counter/SKSE/Plugins/
+          cp build/windows/x64/releasedbg/AccidentCounter.pdb counter/SKSE/Plugins/ || true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -54,3 +57,8 @@ jobs:
         with:
           name: FearWet-mod
           path: fearwet/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AccidentCounter-mod
+          path: counter/
