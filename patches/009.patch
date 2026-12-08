@@ -1,0 +1,93 @@
+diff -rN -U2 a/fw/Menu.cpp b/fw/Menu.cpp
+--- a/fw/Menu.cpp	2026-12-08 14:39:42.084960177 -0500
++++ b/fw/Menu.cpp	2026-12-08 14:39:42.086231144 -0500
+@@ -15,5 +15,5 @@
+ 		int  chance;
+ 	};
+-	UiTrigger   ui_t[5];
++	UiTrigger   ui_t[FW::kTriggerCount];
+ 	int         ui_mode = 0;
+ 	std::string ui_msg;
+@@ -23,5 +23,5 @@
+ 	void Pull()
+ 	{
+-		for (int i = 0; i < 5; ++i) {
++		for (int i = 0; i < FW::kTriggerCount; ++i) {
+ 			auto* t = FW::kTriggers[i];
+ 			ui_t[i] = { t->on, t->pee, t->poop, t->chance };
+@@ -48,5 +48,5 @@
+ 	void PushAndSave()
+ 	{
+-		for (int i = 0; i < 5; ++i) {
++		for (int i = 0; i < FW::kTriggerCount; ++i) {
+ 			auto* t = FW::kTriggers[i];
+ 			t->on = ui_t[i].on;
+@@ -122,5 +122,5 @@
+ 		}
+ 
+-		for (int i = 0; i < 5; ++i) {
++		for (int i = 0; i < FW::kTriggerCount; ++i) {
+ 			auto*       t = FW::kTriggers[i];
+ 			const auto  id = std::to_string(i);
+diff -rN -U2 a/fw/Settings.h b/fw/Settings.h
+--- a/fw/Settings.h	2026-12-08 14:39:42.084915156 -0500
++++ b/fw/Settings.h	2026-12-08 14:39:42.086198605 -0500
+@@ -23,5 +23,8 @@
+ 	inline Trigger shock{ "Shock", "Shock spells", { true }, { true }, { true }, { 25 } };
+ 
+-	inline Trigger* const kTriggers[] = { &fear, &lowHealth, &monster, &hit, &shock };
++	inline Trigger enemyShock{ "EnemyShock", "Shock spells on female enemies", { true }, { true }, { true }, { 25 } };
++
++	inline Trigger* const kTriggers[] = { &fear, &lowHealth, &monster, &hit, &shock, &enemyShock };
++	inline constexpr int  kTriggerCount = 6;
+ 
+ 	inline std::atomic<int>  lowHealthPct{ 25 };
+diff -rN -U2 a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 14:39:42.084971105 -0500
++++ b/fw/main.cpp	2026-12-08 14:39:42.086243177 -0500
+@@ -127,4 +127,21 @@
+ 	}
+ 
++	// Female enemy (hostile to the player), adult, alive and loaded
++	bool EligibleEnemy(RE::Actor* a)
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!a || a == player || a->IsDead() || !a->Is3DLoaded() || a->IsChild()) {
++			return false;
++		}
++		if (g_npcKw && !a->HasKeyword(g_npcKw)) {
++			return false;
++		}
++		auto base = a->GetActorBase();
++		if (!base || base->GetSex() != RE::SEX::kFemale || IsFollower(a)) {
++			return false;
++		}
++		return a->IsHostileToActor(player);
++	}
++
+ 	bool CooldownOk(RE::Actor* a)
+ 	{
+@@ -332,8 +349,9 @@
+ 			return;
+ 		}
+-		SKSE::GetTaskInterface()->AddTask([a_handle, a_reason, pee, poop]() {
++		const bool enemy = a_trigger == &FW::enemyShock;
++		SKSE::GetTaskInterface()->AddTask([a_handle, a_reason, pee, poop, enemy]() {
+ 			auto ap = a_handle.get();
+ 			auto a = ap.get();
+-			if (!Eligible(a) || !CooldownOk(a)) {
++			if (!(enemy ? EligibleEnemy(a) : Eligible(a)) || !CooldownOk(a)) {
+ 				return;
+ 			}
+@@ -423,4 +441,11 @@
+ 				}
+ 				return RE::BSEventNotifyControl::kContinue;
++			}
++			// Female enemies hit by shock spells
++			if (mgef->IsHostile() && mgef->data.resistVariable == RE::ActorValue::kResistShock && EligibleEnemy(a)) {
++				if (Fires(FW::enemyShock)) {
++					AccidentLater(a->GetHandle(), "being electrocuted", &FW::enemyShock, 300);
++				}
++				return RE::BSEventNotifyControl::kContinue;
+ 			}
+ 			if (!Eligible(a)) {
