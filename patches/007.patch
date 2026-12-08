@@ -1,0 +1,333 @@
+diff -rN -U1 a/fw/Menu.cpp b/fw/Menu.cpp
+--- a/fw/Menu.cpp	2026-12-08 14:16:15.993145036 -0500
++++ b/fw/Menu.cpp	2026-12-08 14:16:15.994850532 -0500
+@@ -86,3 +86,3 @@
+ 	{
+-		ImGui::TextWrapped("Solo afecta a tus seguidoras. Usa Private Needs - Orgasm: deja activado en PNO el mojarse de NPCs y apaga su sistema propio de NPCs/seguidores que orinan.");
++		ImGui::TextWrapped("Only affects your female followers. Uses Private Needs - Orgasm: keep PNO NPC wetself ON and turn off PNO's own NPC/follower excretion.");
+ 
+@@ -92,11 +92,11 @@
+ 			ImGui::SeparatorText(t->label);
+-			Check(ImGui::Checkbox(("Activar##on" + id).c_str(), &ui_t[i].on));
++			Check(ImGui::Checkbox(("Enable##on" + id).c_str(), &ui_t[i].on));
+ 			ImGui::SameLine();
+-			Check(ImGui::Checkbox(("Se orina##pee" + id).c_str(), &ui_t[i].pee));
++			Check(ImGui::Checkbox(("Pees##pee" + id).c_str(), &ui_t[i].pee));
+ 			ImGui::SameLine();
+-			Check(ImGui::Checkbox(("Se caga##poop" + id).c_str(), &ui_t[i].poop));
+-			ImGui::SliderInt(("Probabilidad##ch" + id).c_str(), &ui_t[i].chance, 0, 100, "%d%%");
++			Check(ImGui::Checkbox(("Poops##poop" + id).c_str(), &ui_t[i].poop));
++			ImGui::SliderInt(("Chance##ch" + id).c_str(), &ui_t[i].chance, 0, 100, "%d%%");
+ 			Check(false);
+ 			if (t == &FW::lowHealth) {
+-				ImGui::SliderInt("Vida menor a##lowpct", &ui_lowPct, 5, 75, "%d%%");
++				ImGui::SliderInt("Health below##lowpct", &ui_lowPct, 5, 75, "%d%%");
+ 				Check(false);
+@@ -105,29 +105,29 @@
+ 
+-		ImGui::SeparatorText("Jugador: hechizos electricos");
+-		Check(ImGui::Checkbox("Activar (se orina + mancha, sin caca)##pshock", &ui_pShock));
+-		ImGui::SliderInt("Probabilidad##pshockch", &ui_pShockCh, 0, 100, "%d%%");
++		ImGui::SeparatorText("Player: shock spells");
++		Check(ImGui::Checkbox("Enable (pee + stain, no poop)##pshock", &ui_pShock));
++		ImGui::SliderInt("Chance##pshockch", &ui_pShockCh, 0, 100, "%d%%");
+ 		Check(false);
+ 
+-		ImGui::SeparatorText("Mancha al cagarse (overlay)");
+-		Check(ImGui::Checkbox("Activar overlay##soil", &ui_soil));
+-		ImGui::SliderInt("Opacidad##soil", &ui_alpha, 0, 100, "%d%%");
++		ImGui::SeparatorText("Soil stain (overlay)");
++		Check(ImGui::Checkbox("Enable overlay##soil", &ui_soil));
++		ImGui::SliderInt("Opacity##soil", &ui_alpha, 0, 100, "%d%%");
+ 		Check(false);
+-		ImGui::SliderInt("Slot de overlay del cuerpo##soil", &ui_slot, 1, 32, "%d");
++		ImGui::SliderInt("Body overlay slot##soil", &ui_slot, 1, 32, "%d");
+ 		Check(false);
+-		ImGui::SliderInt("Dura minimo##minh", &ui_minH, 1, 600, "%d horas");
++		ImGui::SliderInt("Min duration##minh", &ui_minH, 1, 600, "%d hours");
+ 		Check(false);
+-		ImGui::SliderInt("Dura maximo##maxh", &ui_maxH, 1, 600, "%d horas");
++		ImGui::SliderInt("Max duration##maxh", &ui_maxH, 1, 600, "%d hours");
+ 		Check(false);
+-		ImGui::TextWrapped("Usa las texturas de Corpse Farts. Dura al azar entre minimo y maximo horas de juego (se guarda con la partida). Si se vuelve a cagar, el tiempo empieza de nuevo.");
+-		Check(ImGui::Checkbox("Se limpia en el agua##water", &ui_water));
+-		ImGui::SliderInt("Segundos dentro del agua##waters", &ui_waterS, 1, 60, "%d s");
++		ImGui::TextWrapped("Uses the Corpse Farts textures. Lasts a random number of game hours between min and max (saved with your game). Soiling again restarts the timer.");
++		Check(ImGui::Checkbox("Cleaned by water##water", &ui_water));
++		ImGui::SliderInt("Seconds in water##waters", &ui_waterS, 1, 60, "%d s");
+ 		Check(false);
+-		Check(ImGui::Checkbox("Se limpia al banarse con Dirt and Blood##dnb", &ui_dnb));
++		Check(ImGui::Checkbox("Cleaned by bathing (Dirt and Blood)##dnb", &ui_dnb));
+ 
+-		ImGui::SeparatorText("Rutina (cada X horas de juego)");
+-		Check(ImGui::Checkbox("Orinar normal##tpee", &ui_tPee));
+-		ImGui::SliderInt("Cada##tpeeh", &ui_peeH, 1, 600, "%d horas");
++		ImGui::SeparatorText("Routine (every X game hours)");
++		Check(ImGui::Checkbox("Normal pee##tpee", &ui_tPee));
++		ImGui::SliderInt("Every##tpeeh", &ui_peeH, 1, 600, "%d hours");
+ 		Check(false);
+-		Check(ImGui::Checkbox("Cagar normal (necesita PNO modificado)##tpoop", &ui_tPoop));
+-		ImGui::SliderInt("Cada##tpooph", &ui_poopH, 1, 600, "%d horas");
++		Check(ImGui::Checkbox("Normal poop (needs modified PNO)##tpoop", &ui_tPoop));
++		ImGui::SliderInt("Every##tpooph", &ui_poopH, 1, 600, "%d hours");
+ 		Check(false);
+@@ -135,5 +135,5 @@
+ 		ImGui::SeparatorText("General");
+-		ImGui::SliderInt("Espera entre accidentes (misma NPC)##cd", &ui_cd, 10, 900, "%d s");
++		ImGui::SliderInt("Cooldown between accidents (same NPC)##cd", &ui_cd, 10, 900, "%d s");
+ 		Check(false);
+-		Check(ImGui::Checkbox("Avisar a SkyrimNet el motivo##net", &ui_net));
++		Check(ImGui::Checkbox("Tell SkyrimNet the reason##net", &ui_net));
+ 	}
+@@ -147,3 +147,3 @@
+ 		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
+-			logger::warn("SKSE Menu Framework no esta instalado: no habra menu");
++			logger::warn("SKSE Menu Framework not installed: no menu");
+ 			return;
+@@ -152,4 +152,4 @@
+ 		SKSEMenuFramework::SetSection("Fear Wet");
+-		SKSEMenuFramework::AddSectionItem("Ajustes", Render);
+-		logger::info("Menu registrado");
++		SKSEMenuFramework::AddSectionItem("Settings", Render);
++		logger::info("Menu registered");
+ 	}
+diff -rN -U1 a/fw/Settings.h b/fw/Settings.h
+--- a/fw/Settings.h	2026-12-08 14:16:15.993110149 -0500
++++ b/fw/Settings.h	2026-12-08 14:16:15.994819035 -0500
+@@ -18,7 +18,7 @@
+ 
+-	inline Trigger fear{ "Fear", "Hechizo o grito de miedo", { true }, { true }, { false }, { 60 } };
+-	inline Trigger lowHealth{ "LowHealth", "Poca vida en combate", { true }, { true }, { false }, { 40 } };
+-	inline Trigger monster{ "Monster", "Pelear contra un monstruo enorme", { true }, { true }, { false }, { 30 } };
+-	inline Trigger hit{ "Hit", "Golpe fuerte o furtivo", { true }, { true }, { false }, { 10 } };
+-	inline Trigger shock{ "Shock", "Hechizos electricos", { true }, { true }, { true }, { 25 } };
++	inline Trigger fear{ "Fear", "Fear spell or shout", { true }, { true }, { false }, { 60 } };
++	inline Trigger lowHealth{ "LowHealth", "Low health in combat", { true }, { true }, { false }, { 40 } };
++	inline Trigger monster{ "Monster", "Fighting a huge monster", { true }, { true }, { false }, { 30 } };
++	inline Trigger hit{ "Hit", "Power or sneak hit", { true }, { true }, { false }, { 10 } };
++	inline Trigger shock{ "Shock", "Shock spells", { true }, { true }, { true }, { 25 } };
+ 
+diff -rN -U1 a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 14:16:15.993156181 -0500
++++ b/fw/main.cpp	2026-12-08 14:16:15.994862240 -0500
+@@ -119,3 +119,3 @@
+ 		if (!vm || !h) {
+-			logger::warn("PNO no encontrado (Private Needs - Orgasm.esp activo?)");
++			logger::warn("PNO not found (is Private Needs - Orgasm.esp active?)");
+ 			return;
+@@ -187,3 +187,3 @@
+ 		}
+-		logger::info("{} manchada por {} horas", ap->GetDisplayFullName(), hours);
++		logger::info("{} soiled for {} hours", ap->GetDisplayFullName(), hours);
+ 
+@@ -246,4 +246,4 @@
+ 		}
+-		logger::info("{} ya no esta manchada ({})", a->GetDisplayFullName(), a_why);
+-		if (a->Is3DLoaded() && std::string_view(a_why) != "tiempo") {
++		logger::info("{} is clean again ({})", a->GetDisplayFullName(), a_why);
++		if (a->Is3DLoaded() && std::string_view(a_why) != "timer") {
+ 			TellSkyrimNet(a, std::format("{} washed off the filth and is clean again.", a->GetDisplayFullName()));
+@@ -308,3 +308,3 @@
+ 			const std::string name = a->GetDisplayFullName();
+-			logger::info("{} -> orina:{} caga:{} ({})", name, pee, poop, a_reason);
++			logger::info("{} -> pee:{} poop:{} ({})", name, pee, poop, a_reason);
+ 
+@@ -379,3 +379,3 @@
+ 							ApplySoil(handle);
+-							logger::info("Jugador electrocutado -> orina + mancha");
++							logger::info("Player shocked -> pee + stain");
+ 							TellSkyrimNet(p, std::format("{} was electrocuted and lost control: wet and soiled themselves, with a visible brown stain and a foul smell.", p->GetDisplayFullName()));
+@@ -504,3 +504,3 @@
+ 					PNOExcrete(a, 1);
+-					logger::info("{} va a orinar", a->GetDisplayFullName());
++					logger::info("{} goes to pee", a->GetDisplayFullName());
+ 					continue;  // una cosa a la vez
+@@ -513,3 +513,3 @@
+ 					PNOExcrete(a, 2);
+-					logger::info("{} va a cagar", a->GetDisplayFullName());
++					logger::info("{} goes to poop", a->GetDisplayFullName());
+ 				}
+@@ -549,3 +549,3 @@
+ 			if (now >= soil.expiry) {
+-				RemoveSoil(a, "tiempo");
++				RemoveSoil(a, "timer");
+ 				continue;
+@@ -571,3 +571,3 @@
+ 				if (clean) {
+-					RemoveSoil(a, "agua");
++					RemoveSoil(a, "water");
+ 				}
+@@ -635,3 +635,3 @@
+ 			}
+-			logger::info("Manchas cargadas: {}", g_soiled.size());
++			logger::info("Stains loaded: {}", g_soiled.size());
+ 		}
+@@ -655,3 +655,3 @@
+ 			}
+-			logger::info("PNO encontrado: {}", g_pnoQuest != nullptr);
++			logger::info("PNO found: {}", g_pnoQuest != nullptr);
+ 
+@@ -667,3 +667,3 @@
+ 			}
+-			logger::info("Dirt and Blood encontrado: {}", g_dnbSoap != nullptr);
++			logger::info("Dirt and Blood found: {}", g_dnbSoap != nullptr);
+ 
+@@ -677,3 +677,3 @@
+ 			}
+-			logger::info("Texturas de mancha (Corpse Farts): {}", g_soilCount);
++			logger::info("Stain textures (Corpse Farts): {}", g_soilCount);
+ 
+@@ -797,3 +797,3 @@
+ 	SetupLog();
+-	logger::info("FearWet cargado");
++	logger::info("FearWet loaded");
+ 	FW::LoadSettings();
+diff -rN -U1 a/src/Menu.cpp b/src/Menu.cpp
+--- a/src/Menu.cpp	2026-12-08 14:16:15.993444702 -0500
++++ b/src/Menu.cpp	2026-12-08 14:16:15.995095772 -0500
+@@ -75,37 +75,37 @@
+ 	{
+-		ImGui::SeparatorText("Probabilidad");
+-		ImGui::SliderInt("Mujeres##cf", &uiFemale, 0, 100, "%d%%");
++		ImGui::SeparatorText("Chance");
++		ImGui::SliderInt("Women##cf", &uiFemale, 0, 100, "%d%%");
+ 		SaveIfEdited(false);
+-		ImGui::SliderInt("Hombres##cf", &uiMale, 0, 100, "%d%%");
++		ImGui::SliderInt("Men##cf", &uiMale, 0, 100, "%d%%");
+ 		SaveIfEdited(false);
+ 
+-		ImGui::SeparatorText("Espera despues de morir");
+-		ImGui::SliderFloat("Minima##cf", &uiDelayMin, 0.0f, 10.0f, "%.1f s");
++		ImGui::SeparatorText("Delay after death");
++		ImGui::SliderFloat("Min##cf", &uiDelayMin, 0.0f, 10.0f, "%.1f s");
+ 		SaveIfEdited(false);
+-		ImGui::SliderFloat("Maxima##cf", &uiDelayMax, 0.0f, 10.0f, "%.1f s");
++		ImGui::SliderFloat("Max##cf", &uiDelayMax, 0.0f, 10.0f, "%.1f s");
+ 		SaveIfEdited(false);
+ 
+-		ImGui::SeparatorText("Sonido");
+-		ImGui::SliderInt("Volumen##cf", &uiVolume, 0, 100, "%d%%");
++		ImGui::SeparatorText("Sound");
++		ImGui::SliderInt("Volume##cf", &uiVolume, 0, 100, "%d%%");
+ 		SaveIfEdited(false);
+ 
+-		ImGui::SeparatorText("Temblor del cuerpo");
+-		SaveIfEdited(ImGui::Checkbox("Activar temblor##cf", &uiShake));
+-		ImGui::SliderFloat("Fuerza##cf", &uiShakeStrength, 0.0f, 20.0f, "%.1f");
++		ImGui::SeparatorText("Body shake");
++		SaveIfEdited(ImGui::Checkbox("Enable shake##cf", &uiShake));
++		ImGui::SliderFloat("Strength##cf", &uiShakeStrength, 0.0f, 20.0f, "%.1f");
+ 		SaveIfEdited(false);
+-		ImGui::TextWrapped("Si el cuerpo sale volando, baja la fuerza. Si no se mueve, subela.");
++		ImGui::TextWrapped("If the body goes flying, lower the strength. If it does not move, raise it.");
+ 
+-		ImGui::SeparatorText("Cagarse (solo mujeres)");
+-		SaveIfEdited(ImGui::Checkbox("Activar overlay##cf", &uiSoil));
+-		ImGui::SliderInt("Probabilidad (de los pedos)##cf", &uiSoilChance, 0, 100, "%d%%");
++		ImGui::SeparatorText("Soiling (women only)");
++		SaveIfEdited(ImGui::Checkbox("Enable overlay##cf", &uiSoil));
++		ImGui::SliderInt("Chance (of farts)##cf", &uiSoilChance, 0, 100, "%d%%");
+ 		SaveIfEdited(false);
+-		ImGui::SliderInt("Opacidad##cf", &uiSoilAlpha, 0, 100, "%d%%");
++		ImGui::SliderInt("Opacity##cf", &uiSoilAlpha, 0, 100, "%d%%");
+ 		SaveIfEdited(false);
+-		ImGui::SliderInt("Slot de overlay del cuerpo##cf", &uiSlot, 1, 32, "%d");
++		ImGui::SliderInt("Body overlay slot##cf", &uiSlot, 1, 32, "%d");
+ 		SaveIfEdited(false);
+-		ImGui::TextWrapped("Solo puede pasar cuando el cadaver se pedorrea. Usa un slot que no usen tus tatuajes.");
++		ImGui::TextWrapped("Can only happen when the corpse farts. Use a slot your tattoos do not use.");
+ 
+ 		ImGui::SeparatorText("SkyrimNet");
+-		SaveIfEdited(ImGui::Checkbox("Avisar a SkyrimNet##cf", &uiNet));
+-		SaveIfEdited(ImGui::Checkbox("Reaccion inmediata (un NPC comenta enseguida)##cf", &uiNetTalk));
++		SaveIfEdited(ImGui::Checkbox("Notify SkyrimNet##cf", &uiNet));
++		SaveIfEdited(ImGui::Checkbox("Immediate reaction (an NPC comments right away)##cf", &uiNetTalk));
+ 	}
+@@ -122,3 +122,3 @@
+ 		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
+-			logger::warn("SKSE Menu Framework no esta instalado: no habra menu (el mod funciona igual con el ini)");
++			logger::warn("SKSE Menu Framework not installed: no menu (the mod still works with the ini)");
+ 			return;
+@@ -128,4 +128,4 @@
+ 		SKSEMenuFramework::SetSection("Corpse Farts");
+-		SKSEMenuFramework::AddSectionItem("Ajustes", Render);
+-		logger::info("Menu registrado en SKSE Menu Framework");
++		SKSEMenuFramework::AddSectionItem("Settings", Render);
++		logger::info("Menu registered in SKSE Menu Framework");
+ 	}
+diff -rN -U1 a/src/Settings.cpp b/src/Settings.cpp
+--- a/src/Settings.cpp	2026-12-08 14:16:15.993208394 -0500
++++ b/src/Settings.cpp	2026-12-08 14:16:15.995120680 -0500
+@@ -23,3 +23,3 @@
+ 		if (!file.is_open()) {
+-			logger::info("No existe {}, se usan los valores por defecto", kPath);
++			logger::info("{} not found, using defaults", kPath);
+ 			return;
+@@ -69,3 +69,3 @@
+ 			} catch (...) {
+-				logger::warn("Valor invalido en el ini: {} = {}", key, value);
++				logger::warn("Invalid ini value: {} = {}", key, value);
+ 			}
+@@ -73,3 +73,3 @@
+ 
+-		logger::info("Ajustes cargados: mujeres {}%, hombres {}%, espera {}-{} s, temblor {} ({}), SkyrimNet {}",
++		logger::info("Settings loaded: women {}%, men {}%, delay {}-{} s, shake {} ({}), SkyrimNet {}",
+ 			femaleChance.load(), maleChance.load(), delayMin.load(), delayMax.load(),
+@@ -84,3 +84,3 @@
+ 		if (!file.is_open()) {
+-			logger::error("No se pudo guardar {}", kPath);
++			logger::error("Could not save {}", kPath);
+ 			return;
+diff -rN -U1 a/src/main.cpp b/src/main.cpp
+--- a/src/main.cpp	2026-12-08 14:16:15.993460528 -0500
++++ b/src/main.cpp	2026-12-08 14:16:15.995107796 -0500
+@@ -46,3 +46,3 @@
+ 		}
+-		logger::info("Sonidos encontrados: {}", g_soundCount);
++		logger::info("Sounds found: {}", g_soundCount);
+ 
+@@ -57,3 +57,3 @@
+ 		}
+-		logger::info("Texturas de overlay encontradas: {}", g_soilCount);
++		logger::info("Overlay textures found: {}", g_soilCount);
+ 	}
+@@ -66,3 +66,3 @@
+ 		if (g_soundCount <= 0) {
+-			logger::warn("No hay sonidos en {} (fart1.wav, fart2.wav...)", kSoundFolder);
++			logger::warn("No sounds in {} (fart1.wav, fart2.wav...)", kSoundFolder);
+ 			return;
+@@ -84,3 +84,3 @@
+ 		if (!handle.IsValid()) {
+-			logger::warn("No se pudo crear el sonido {}", path);
++			logger::warn("Could not create sound {}", path);
+ 			return;
+@@ -93,3 +93,3 @@
+ 		handle.Play();
+-		logger::info("Pedo: {} -> {}", a_actor->GetDisplayFullName(), path);
++		logger::info("Fart: {} -> {}", a_actor->GetDisplayFullName(), path);
+ 	}
+@@ -162,3 +162,3 @@
+ 		if (!vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, callback)) {
+-			logger::warn("SkyrimNetApi.RegisterEvent fallo (SkyrimNet instalado?)");
++			logger::warn("SkyrimNetApi.RegisterEvent failed (is SkyrimNet installed?)");
+ 		}
+@@ -200,3 +200,3 @@
+ 		if (!vm->DispatchStaticCall("NiOverride", a_fn, a_args, callback)) {
+-			logger::warn("NiOverride.{} fallo (RaceMenu instalado?)", a_fn);
++			logger::warn("NiOverride.{} failed (is RaceMenu installed?)", a_fn);
+ 		}
+@@ -219,3 +219,3 @@
+ 
+-		logger::info("Overlay: {} -> {} en {}", ref->GetDisplayFullName(), texture, node);
++		logger::info("Overlay: {} -> {} on {}", ref->GetDisplayFullName(), texture, node);
+ 
+@@ -360,3 +360,3 @@
+ 				holder->AddEventSink<RE::TESDeathEvent>(DeathSink::GetSingleton());
+-				logger::info("Escuchando muertes");
++				logger::info("Listening for deaths");
+ 			}
+@@ -390,3 +390,3 @@
+ 	SetupLog();
+-	logger::info("Corpse Farts cargado");
++	logger::info("Corpse Farts loaded");
+ 
