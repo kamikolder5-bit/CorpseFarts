@@ -19,6 +19,8 @@ jobs:
           sed -i 's/RE::BSVisitControl/RE::BSVisit::BSVisitControl/g' src/main.cpp
           curl -fsSL -o src/SKSEMenuFramework.h https://raw.githubusercontent.com/Thiago099/SKSE-Menu-Framework-2-Example/cd1f277200b7f7a4740ab039115a6e629014a102/include/SKSEMenuFramework.h
           echo "77a5efc37211f188baeba396f37ee4be340f792a5216356954b4596abb28184d  src/SKSEMenuFramework.h" | sha256sum -c
+          sed -i 's/GetModuleHandle(L"SKSEMenuFramework")/GetModuleHandleW(L"SKSEMenuFramework")/' src/SKSEMenuFramework.h src/Menu.cpp
+          grep -n 'GetModuleHandleW' src/SKSEMenuFramework.h src/Menu.cpp
           git clone https://github.com/CharmedBaryon/CommonLibSSE-NG.git lib/commonlibsse-ng
           git -C lib/commonlibsse-ng checkout b93280e832f263dbef44e44cbe2936622a02f91a
 
