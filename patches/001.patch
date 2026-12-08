@@ -1,0 +1,32 @@
+--- a/src/main.cpp	2026-12-08 01:46:09.564371958 -0500
++++ b/src/main.cpp	2026-12-08 01:46:09.566749910 -0500
+@@ -160,6 +160,21 @@
+ 	}
+ 
+ 	// -----------------------------------------------------------------------
++	// EVENTO SKSE para triggers YAML de SkyrimNet (event_name CorpseFarts_Fart)
++	// str_arg = "female" o "male", sender = el cadaver
++	// -----------------------------------------------------------------------
++	void SendModEvent(RE::Actor* a_victim)
++	{
++		auto base = a_victim->GetActorBase();
++		const bool female = base && base->GetSex() == RE::SEX::kFemale;
++
++		SKSE::ModCallbackEvent ev{ "CorpseFarts_Fart", female ? "female" : "male", 0.0f, a_victim };
++		if (auto source = SKSE::GetModCallbackEventSource()) {
++			source->SendEvent(&ev);
++		}
++	}
++
++	// -----------------------------------------------------------------------
+ 	// LO QUE PASA DESPUES DE LA ESPERA
+ 	// -----------------------------------------------------------------------
+ 	void DoFart(RE::ObjectRefHandle a_victim, RE::ObjectRefHandle a_killer)
+@@ -174,6 +189,7 @@
+ 		}
+ 
+ 		PlayFart(victim);
++		SendModEvent(victim);
+ 
+ 		if (Settings::shakeEnabled && Settings::shakeStrength > 0.0f) {
+ 			ShakeCorpse(a_victim);
