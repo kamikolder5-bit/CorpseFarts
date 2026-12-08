@@ -1,0 +1,509 @@
+--- a/fw/Settings.h
++++ b/fw/Settings.h
+@@ -5,21 +5,36 @@
+ {
+ 	inline constexpr auto kIniPath = "Data/SKSE/Plugins/FearWet.ini";
+ 
+-	inline std::atomic<bool> fearSpell{ true };
+-	inline std::atomic<int>  fearSpellChance{ 60 };
+-	inline std::atomic<bool> lowHealth{ true };
+-	inline std::atomic<int>  lowHealthChance{ 40 };
++	// Cada disparador es modular: activar, si orina, si caga y su probabilidad
++	struct Trigger
++	{
++		const char*       key;
++		const char*       label;
++		std::atomic<bool> on;
++		std::atomic<bool> pee;
++		std::atomic<bool> poop;
++		std::atomic<int>  chance;
++	};
++
++	inline Trigger fear{ "Fear", "Hechizo o grito de miedo", { true }, { true }, { false }, { 60 } };
++	inline Trigger lowHealth{ "LowHealth", "Poca vida en combate", { true }, { true }, { false }, { 40 } };
++	inline Trigger monster{ "Monster", "Pelear contra un monstruo enorme", { true }, { true }, { false }, { 30 } };
++	inline Trigger hit{ "Hit", "Golpe fuerte o furtivo", { true }, { true }, { false }, { 10 } };
++	inline Trigger shock{ "Shock", "Hechizos electricos", { true }, { true }, { true }, { 25 } };
++
++	inline Trigger* const kTriggers[] = { &fear, &lowHealth, &monster, &hit, &shock };
++
+ 	inline std::atomic<int>  lowHealthPct{ 25 };
+-	inline std::atomic<bool> monster{ true };
+-	inline std::atomic<int>  monsterChance{ 30 };
+-	inline std::atomic<bool> powerHit{ true };
+-	inline std::atomic<int>  powerHitChance{ 10 };
+-	inline std::atomic<bool> shock{ true };           // hechizos electricos -> se moja y se caga encima
+-	inline std::atomic<int>  shockChance{ 25 };
+ 
+-	inline std::atomic<bool> timerPee{ true };        // orinar normal cada X horas de juego
++	// Overlay de suciedad cuando se caga (usa las texturas de Corpse Farts)
++	inline std::atomic<bool> soilOverlay{ true };
++	inline std::atomic<int>  soilAlpha{ 100 };  // %
++	inline std::atomic<int>  soilSlot{ 15 };    // 1-32 (Body [Ovl14])
++
++	// Rutina cada X horas de juego
++	inline std::atomic<bool> timerPee{ true };
+ 	inline std::atomic<int>  peeHours{ 8 };
+-	inline std::atomic<bool> timerPoop{ false };      // cagar normal (necesita PNO modificado)
++	inline std::atomic<bool> timerPoop{ false };  // necesita PNO modificado
+ 	inline std::atomic<int>  poopHours{ 24 };
+ 
+ 	inline std::atomic<int>  cooldownSec{ 180 };
+--- a/fw/Menu.cpp
++++ b/fw/Menu.cpp
+@@ -9,49 +9,52 @@
+ 
+ namespace
+ {
+-	bool ui_fear, ui_low, ui_monster, ui_hit, ui_net, ui_shock, ui_tPee, ui_tPoop;
+-	int  ui_fearC, ui_lowC, ui_lowPct, ui_monsterC, ui_hitC, ui_cd, ui_shockC, ui_peeH, ui_poopH;
++	struct UiTrigger
++	{
++		bool on, pee, poop;
++		int  chance;
++	};
++	UiTrigger ui_t[5];
++	int       ui_lowPct, ui_cd, ui_alpha, ui_slot, ui_peeH, ui_poopH;
++	bool      ui_soil, ui_net, ui_tPee, ui_tPoop;
+ 
+ 	void Pull()
+ 	{
+-		ui_fear = FW::fearSpell;
+-		ui_fearC = FW::fearSpellChance;
+-		ui_low = FW::lowHealth;
+-		ui_lowC = FW::lowHealthChance;
++		for (int i = 0; i < 5; ++i) {
++			auto* t = FW::kTriggers[i];
++			ui_t[i] = { t->on, t->pee, t->poop, t->chance };
++		}
+ 		ui_lowPct = FW::lowHealthPct;
+-		ui_monster = FW::monster;
+-		ui_monsterC = FW::monsterChance;
+-		ui_hit = FW::powerHit;
+-		ui_hitC = FW::powerHitChance;
+ 		ui_cd = FW::cooldownSec;
+-		ui_net = FW::skyrimNet;
+-		ui_shock = FW::shock;
+-		ui_shockC = FW::shockChance;
++		ui_soil = FW::soilOverlay;
++		ui_alpha = FW::soilAlpha;
++		ui_slot = FW::soilSlot;
+ 		ui_tPee = FW::timerPee;
+ 		ui_peeH = FW::peeHours;
+ 		ui_tPoop = FW::timerPoop;
+ 		ui_poopH = FW::poopHours;
++		ui_net = FW::skyrimNet;
+ 	}
+ 
+ 	void PushAndSave()
+ 	{
+-		FW::fearSpell = ui_fear;
+-		FW::fearSpellChance = ui_fearC;
+-		FW::lowHealth = ui_low;
+-		FW::lowHealthChance = ui_lowC;
++		for (int i = 0; i < 5; ++i) {
++			auto* t = FW::kTriggers[i];
++			t->on = ui_t[i].on;
++			t->pee = ui_t[i].pee;
++			t->poop = ui_t[i].poop;
++			t->chance = ui_t[i].chance;
++		}
+ 		FW::lowHealthPct = ui_lowPct;
+-		FW::monster = ui_monster;
+-		FW::monsterChance = ui_monsterC;
+-		FW::powerHit = ui_hit;
+-		FW::powerHitChance = ui_hitC;
+ 		FW::cooldownSec = ui_cd;
+-		FW::skyrimNet = ui_net;
+-		FW::shock = ui_shock;
+-		FW::shockChance = ui_shockC;
++		FW::soilOverlay = ui_soil;
++		FW::soilAlpha = ui_alpha;
++		FW::soilSlot = ui_slot;
+ 		FW::timerPee = ui_tPee;
+ 		FW::peeHours = ui_peeH;
+ 		FW::timerPoop = ui_tPoop;
+ 		FW::poopHours = ui_poopH;
++		FW::skyrimNet = ui_net;
+ 		FW::SaveSettings();
+ 	}
+ 
+@@ -66,45 +69,43 @@
+ 	{
+ 		ImGui::TextWrapped("Solo afecta a tus seguidoras. Usa Private Needs - Orgasm: deja activado en PNO el mojarse de NPCs y apaga su sistema propio de NPCs/seguidores que orinan.");
+ 
+-		ImGui::SeparatorText("Hechizo o grito de miedo");
+-		Check(ImGui::Checkbox("Activar##fw1", &ui_fear));
+-		ImGui::SliderInt("Probabilidad##fw1", &ui_fearC, 0, 100, "%d%%");
+-		Check(false);
+-
+-		ImGui::SeparatorText("Poca vida en combate");
+-		Check(ImGui::Checkbox("Activar##fw2", &ui_low));
+-		ImGui::SliderInt("Probabilidad##fw2", &ui_lowC, 0, 100, "%d%%");
+-		Check(false);
+-		ImGui::SliderInt("Vida menor a##fw2", &ui_lowPct, 5, 75, "%d%%");
+-		Check(false);
+-
+-		ImGui::SeparatorText("Pelear contra un monstruo enorme");
+-		Check(ImGui::Checkbox("Activar##fw3", &ui_monster));
+-		ImGui::SliderInt("Probabilidad##fw3", &ui_monsterC, 0, 100, "%d%%");
+-		Check(false);
++		for (int i = 0; i < 5; ++i) {
++			auto*       t = FW::kTriggers[i];
++			const auto  id = std::to_string(i);
++			ImGui::SeparatorText(t->label);
++			Check(ImGui::Checkbox(("Activar##on" + id).c_str(), &ui_t[i].on));
++			ImGui::SameLine();
++			Check(ImGui::Checkbox(("Se orina##pee" + id).c_str(), &ui_t[i].pee));
++			ImGui::SameLine();
++			Check(ImGui::Checkbox(("Se caga##poop" + id).c_str(), &ui_t[i].poop));
++			ImGui::SliderInt(("Probabilidad##ch" + id).c_str(), &ui_t[i].chance, 0, 100, "%d%%");
++			Check(false);
++			if (t == &FW::lowHealth) {
++				ImGui::SliderInt("Vida menor a##lowpct", &ui_lowPct, 5, 75, "%d%%");
++				Check(false);
++			}
++		}
+ 
+-		ImGui::SeparatorText("Golpe fuerte o furtivo");
+-		Check(ImGui::Checkbox("Activar##fw4", &ui_hit));
+-		ImGui::SliderInt("Probabilidad##fw4", &ui_hitC, 0, 100, "%d%%");
++		ImGui::SeparatorText("Mancha al cagarse (overlay)");
++		Check(ImGui::Checkbox("Activar overlay##soil", &ui_soil));
++		ImGui::SliderInt("Opacidad##soil", &ui_alpha, 0, 100, "%d%%");
+ 		Check(false);
+-
+-		ImGui::SeparatorText("Hechizos electricos (se moja Y se caga encima)");
+-		Check(ImGui::Checkbox("Activar##fw6", &ui_shock));
+-		ImGui::SliderInt("Probabilidad##fw6", &ui_shockC, 0, 100, "%d%%");
++		ImGui::SliderInt("Slot de overlay del cuerpo##soil", &ui_slot, 1, 32, "%d");
+ 		Check(false);
++		ImGui::TextWrapped("Usa las texturas de Corpse Farts. Se quita al recargar la zona.");
+ 
+ 		ImGui::SeparatorText("Rutina (cada X horas de juego)");
+-		Check(ImGui::Checkbox("Orinar normal##fw7", &ui_tPee));
+-		ImGui::SliderInt("Cada##fw7", &ui_peeH, 1, 600, "%d horas");
++		Check(ImGui::Checkbox("Orinar normal##tpee", &ui_tPee));
++		ImGui::SliderInt("Cada##tpeeh", &ui_peeH, 1, 600, "%d horas");
+ 		Check(false);
+-		Check(ImGui::Checkbox("Cagar normal (necesita PNO modificado)##fw8", &ui_tPoop));
+-		ImGui::SliderInt("Cada##fw8", &ui_poopH, 1, 600, "%d horas");
++		Check(ImGui::Checkbox("Cagar normal (necesita PNO modificado)##tpoop", &ui_tPoop));
++		ImGui::SliderInt("Cada##tpooph", &ui_poopH, 1, 600, "%d horas");
+ 		Check(false);
+ 
+ 		ImGui::SeparatorText("General");
+-		ImGui::SliderInt("Espera entre mojadas (misma NPC)##fw5", &ui_cd, 10, 900, "%d s");
++		ImGui::SliderInt("Espera entre accidentes (misma NPC)##cd", &ui_cd, 10, 900, "%d s");
+ 		Check(false);
+-		Check(ImGui::Checkbox("Avisar a SkyrimNet el motivo##fw5", &ui_net));
++		Check(ImGui::Checkbox("Avisar a SkyrimNet el motivo##net", &ui_net));
+ 	}
+ }
+ 
+--- a/fw/main.cpp
++++ b/fw/main.cpp
+@@ -1,4 +1,4 @@
+-// FearWet: las seguidoras se mojan de miedo (y se cagan con electricidad) usando
++// FearWet: las seguidoras se orinan y/o se cagan encima (modular por disparador) usando
+ // Private Needs - Orgasm, y orinan/cagan normal cada X horas de juego.
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -18,6 +18,7 @@
+ 	RE::BGSKeyword* g_npcKw = nullptr;
+ 	RE::BGSKeyword* g_dragonKw = nullptr;
+ 	RE::TESFaction* g_followerFaction = nullptr;
++	int             g_soilCount = 0;
+ 
+ 	std::mutex                                                              g_lock;
+ 	std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_lastWet;
+@@ -94,9 +95,8 @@
+ 		return vm->GetObjectHandlePolicy()->GetHandleForObject(RE::TESQuest::FORMTYPE, g_pnoQuest);
+ 	}
+ 
+-	// PNO_UtilityScript.WetSelf(akActor, bladderLv=-1, Magnitude=-1, timeout=-1, bForce)
+-	// bForce=false -> se moja; bForce=true -> se moja Y se caga (si los intestinos estan activos en PNO)
+-	void PNOWetSelf(RE::Actor* a, bool a_poopToo)
++	// PNO_UtilityScript.WetSelf(akActor, -1, -1.0, -1, false) -> se orina encima
++	void PNOWetSelf(RE::Actor* a)
+ 	{
+ 		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+ 		auto h = PNOHandle();
+@@ -105,10 +105,74 @@
+ 			return;
+ 		}
+ 		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
+-		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a), static_cast<std::int32_t>(-1), -1.0f, static_cast<std::int32_t>(-1), static_cast<bool>(a_poopToo));
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a), static_cast<std::int32_t>(-1), -1.0f, static_cast<std::int32_t>(-1), false);
+ 		vm->DispatchMethodCall(h, "PNO_UtilityScript", "WetSelf", args, cb);
+ 	}
+ 
++	// PNO_UtilityScript.startPoopEffect(akActor, bowelLv, timeout) -> se caga encima
++	void PNOPoop(RE::Actor* a)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		auto h = PNOHandle();
++		if (!vm || !h) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a), static_cast<std::int32_t>(RandomInt(2, 4)), static_cast<std::int32_t>(-1));
++		vm->DispatchMethodCall(h, "PNO_UtilityScript", "startPoopEffect", args, cb);
++	}
++
++	// Overlay de suciedad (RaceMenu / NiOverride) con las texturas de Corpse Farts
++	void CallNiOverride(const char* a_fn, RE::BSScript::IFunctionArguments* a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		vm->DispatchStaticCall("NiOverride", a_fn, a_args, cb);
++	}
++
++	void ApplySoil(RE::ActorHandle a_handle)
++	{
++		if (!FW::soilOverlay || g_soilCount <= 0) {
++			return;
++		}
++		auto ap = a_handle.get();
++		if (!ap) {
++			return;
++		}
++		const std::string texture = std::format("actors\\character\\CorpseFarts\\soil{}.dds", RandomInt(1, g_soilCount));
++		const std::string node = std::format("Body [Ovl{}]", FW::soilSlot.load() - 1);
++		const float       alpha = FW::soilAlpha.load() / 100.0f;
++
++		CallNiOverride("AddOverlays", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(ap.get())));
++
++		std::thread([a_handle, texture, node, alpha]() {
++			std::this_thread::sleep_for(500ms);
++			SKSE::GetTaskInterface()->AddTask([a_handle, texture, node, alpha]() {
++				auto r = a_handle.get();
++				if (!r || !r->Is3DLoaded()) {
++					return;
++				}
++				auto* obj = static_cast<RE::TESObjectREFR*>(r.get());
++				const bool female = true;
++				CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString(texture.c_str()), false));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0xFFFFFF), false));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(0), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0), false));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(1), static_cast<std::int32_t>(-1), 1.0f, false));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), static_cast<float>(alpha), false));
++			});
++			std::this_thread::sleep_for(300ms);
++			SKSE::GetTaskInterface()->AddTask([a_handle]() {
++				auto r = a_handle.get();
++				if (r) {
++					CallNiOverride("ApplyNodeOverrides", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(r.get())));
++				}
++			});
++		}).detach();
++	}
++
+ 	// PNO_ExcreteAnimStart(iExcreteType, actor, furniture): 1 = orinar, 2 = cagar
+ 	void PNOExcrete(RE::Actor* a, std::int32_t a_type)
+ 	{
+@@ -138,31 +202,51 @@
+ 	// ---------------------------------------------------------------------
+ 	// Accidente (en el hilo principal)
+ 	// ---------------------------------------------------------------------
+-	void Accident(RE::ActorHandle a_handle, std::string a_reason, bool a_poopToo)
++	void Accident(RE::ActorHandle a_handle, std::string a_reason, FW::Trigger* a_trigger)
+ 	{
+-		SKSE::GetTaskInterface()->AddTask([a_handle, a_reason, a_poopToo]() {
++		const bool pee = a_trigger->pee;
++		const bool poop = a_trigger->poop;
++		if (!pee && !poop) {
++			return;
++		}
++		SKSE::GetTaskInterface()->AddTask([a_handle, a_reason, pee, poop]() {
+ 			auto ap = a_handle.get();
+ 			auto a = ap.get();
+ 			if (!Eligible(a) || !CooldownOk(a)) {
+ 				return;
+ 			}
+-			PNOWetSelf(a, a_poopToo);
++			if (pee) {
++				PNOWetSelf(a);
++			}
++			if (poop) {
++				PNOPoop(a);
++				ApplySoil(a_handle);
++			}
+ 			const std::string name = a->GetDisplayFullName();
+-			logger::info("{} -> {} ({})", name, a_poopToo ? "se moja y se caga" : "se moja", a_reason);
+-			TellSkyrimNet(a, a_poopToo ?
+-				std::format("{} lost control from {}: she wet herself and soiled herself, pee and feces running down her legs. The smell is obvious.", name, a_reason) :
+-				std::format("{} wet herself from {}. There is a visible wet patch and the smell of urine.", name, a_reason));
++			logger::info("{} -> orina:{} caga:{} ({})", name, pee, poop, a_reason);
++
++			std::string text;
++			if (pee && poop) {
++				text = std::format("{} lost control from {}: she wet herself and soiled herself, pee and feces running down her legs. The smell is obvious.", name, a_reason);
++			} else if (poop) {
++				text = std::format("{} soiled herself from {}: her bowels let go and there is a foul smell of feces coming from her.", name, a_reason);
++			} else {
++				text = std::format("{} wet herself from {}. There is a visible wet patch and the smell of urine.", name, a_reason);
++			}
++			TellSkyrimNet(a, text);
+ 		});
+ 	}
+ 
+-	void AccidentLater(RE::ActorHandle a_handle, std::string a_reason, bool a_poopToo, int a_ms)
++	void AccidentLater(RE::ActorHandle a_handle, std::string a_reason, FW::Trigger* a_trigger, int a_ms)
+ 	{
+ 		std::thread([=]() {
+ 			std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
+-			Accident(a_handle, a_reason, a_poopToo);
++			Accident(a_handle, a_reason, a_trigger);
+ 		}).detach();
+ 	}
+ 
++	bool Fires(FW::Trigger& t) { return t.on && (t.pee || t.poop) && Roll(t.chance); }
++
+ 	// ---------------------------------------------------------------------
+ 	// Eventos
+ 	// ---------------------------------------------------------------------
+@@ -191,10 +275,14 @@
+ 			if (!mgef) {
+ 				return RE::BSEventNotifyControl::kContinue;
+ 			}
+-			if (FW::fearSpell && mgef->GetArchetype() == RE::EffectSetting::Archetype::kDemoralize && Roll(FW::fearSpellChance)) {
+-				AccidentLater(a->GetHandle(), "sheer terror", false, 800);
+-			} else if (FW::shock && mgef->IsHostile() && mgef->data.resistVariable == RE::ActorValue::kResistShock && Roll(FW::shockChance)) {
+-				AccidentLater(a->GetHandle(), "being electrocuted", true, 300);
++			if (mgef->GetArchetype() == RE::EffectSetting::Archetype::kDemoralize) {
++				if (Fires(FW::fear)) {
++					AccidentLater(a->GetHandle(), "sheer terror", &FW::fear, 800);
++				}
++			} else if (mgef->IsHostile() && mgef->data.resistVariable == RE::ActorValue::kResistShock) {
++				if (Fires(FW::shock)) {
++					AccidentLater(a->GetHandle(), "being electrocuted", &FW::shock, 300);
++				}
+ 			}
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+@@ -210,11 +298,11 @@
+ 			}
+ 			const auto handle = a->GetHandle();
+ 
+-			if (FW::powerHit && (e->flags.any(RE::TESHitEvent::Flag::kPowerAttack) || e->flags.any(RE::TESHitEvent::Flag::kSneakAttack)) && Roll(FW::powerHitChance)) {
+-				AccidentLater(handle, "a brutal hit", false, 600);
++			if ((e->flags.any(RE::TESHitEvent::Flag::kPowerAttack) || e->flags.any(RE::TESHitEvent::Flag::kSneakAttack)) && Fires(FW::hit)) {
++				AccidentLater(handle, "a brutal hit", &FW::hit, 600);
+ 			}
+ 
+-			if (FW::lowHealth) {
++			if (FW::lowHealth.on) {
+ 				// revisar la vida un momento despues del golpe
+ 				std::thread([handle]() {
+ 					std::this_thread::sleep_for(150ms);
+@@ -236,8 +324,8 @@
+ 								return;  // una vez por pelea
+ 							}
+ 						}
+-						if (Roll(FW::lowHealthChance)) {
+-							Accident(handle, "fear of dying", false);
++						if (Fires(FW::lowHealth)) {
++							Accident(handle, "fear of dying", &FW::lowHealth);
+ 						}
+ 					});
+ 				}).detach();
+@@ -261,7 +349,7 @@
+ 				return RE::BSEventNotifyControl::kContinue;
+ 			}
+ 
+-			if (e->newState.get() != RE::ACTOR_COMBAT_STATE::kCombat || !FW::monster || !e->targetActor || !Eligible(a)) {
++			if (e->newState.get() != RE::ACTOR_COMBAT_STATE::kCombat || !FW::monster.on || !e->targetActor || !Eligible(a)) {
+ 				return RE::BSEventNotifyControl::kContinue;
+ 			}
+ 			auto t = e->targetActor->As<RE::Actor>();
+@@ -270,8 +358,8 @@
+ 			}
+ 			const bool dragon = g_dragonKw && t->HasKeyword(g_dragonKw);
+ 			const bool huge = (!g_npcKw || !t->HasKeyword(g_npcKw)) && t->GetHeight() >= a->GetHeight() * 1.3f;
+-			if ((dragon || huge) && Roll(FW::monsterChance)) {
+-				AccidentLater(a->GetHandle(), "facing a huge monster", false, 1500);
++			if ((dragon || huge) && Fires(FW::monster)) {
++				AccidentLater(a->GetHandle(), "facing a huge monster", &FW::monster, 1500);
+ 			}
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+@@ -340,6 +428,16 @@
+ 			}
+ 			logger::info("PNO encontrado: {}", g_pnoQuest != nullptr);
+ 
++			g_soilCount = 0;
++			for (int i = 1; i <= 10; ++i) {
++				std::error_code ec;
++				if (!std::filesystem::exists(std::format("Data/textures/actors/character/CorpseFarts/soil{}.dds", i), ec)) {
++					break;
++				}
++				g_soilCount = i;
++			}
++			logger::info("Texturas de mancha (Corpse Farts): {}", g_soilCount);
++
+ 			if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
+ 				holder->AddEventSink<RE::TESMagicEffectApplyEvent>(Sinks::Get());
+ 				holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
+@@ -393,17 +491,17 @@
+ 			} catch (...) {
+ 				continue;
+ 			}
+-			if (k == "bFearSpell") fearSpell = v != 0;
+-			else if (k == "iFearSpellChance") fearSpellChance = std::clamp(v, 0, 100);
+-			else if (k == "bLowHealth") lowHealth = v != 0;
+-			else if (k == "iLowHealthChance") lowHealthChance = std::clamp(v, 0, 100);
+-			else if (k == "iLowHealthPct") lowHealthPct = std::clamp(v, 1, 99);
+-			else if (k == "bMonster") monster = v != 0;
+-			else if (k == "iMonsterChance") monsterChance = std::clamp(v, 0, 100);
+-			else if (k == "bPowerHit") powerHit = v != 0;
+-			else if (k == "iPowerHitChance") powerHitChance = std::clamp(v, 0, 100);
+-			else if (k == "bShock") shock = v != 0;
+-			else if (k == "iShockChance") shockChance = std::clamp(v, 0, 100);
++			for (auto* t : kTriggers) {
++				const std::string key = t->key;
++				if (k == "b" + key) t->on = v != 0;
++				else if (k == "b" + key + "Pee") t->pee = v != 0;
++				else if (k == "b" + key + "Poop") t->poop = v != 0;
++				else if (k == "i" + key + "Chance") t->chance = std::clamp(v, 0, 100);
++			}
++			if (k == "iLowHealthPct") lowHealthPct = std::clamp(v, 1, 99);
++			else if (k == "bSoilOverlay") soilOverlay = v != 0;
++			else if (k == "iSoilAlpha") soilAlpha = std::clamp(v, 0, 100);
++			else if (k == "iSoilSlot") soilSlot = std::clamp(v, 1, 32);
+ 			else if (k == "bTimerPee") timerPee = v != 0;
+ 			else if (k == "iPeeHours") peeHours = std::clamp(v, 1, 600);
+ 			else if (k == "bTimerPoop") timerPoop = v != 0;
+@@ -419,18 +517,17 @@
+ 		if (!f.is_open()) {
+ 			return;
+ 		}
+-		f << "[General]\n"
+-		  << "bFearSpell = " << int(fearSpell.load()) << "\n"
+-		  << "iFearSpellChance = " << fearSpellChance.load() << "\n"
+-		  << "bLowHealth = " << int(lowHealth.load()) << "\n"
+-		  << "iLowHealthChance = " << lowHealthChance.load() << "\n"
+-		  << "iLowHealthPct = " << lowHealthPct.load() << "\n"
+-		  << "bMonster = " << int(monster.load()) << "\n"
+-		  << "iMonsterChance = " << monsterChance.load() << "\n"
+-		  << "bPowerHit = " << int(powerHit.load()) << "\n"
+-		  << "iPowerHitChance = " << powerHitChance.load() << "\n"
+-		  << "bShock = " << int(shock.load()) << "\n"
+-		  << "iShockChance = " << shockChance.load() << "\n"
++		f << "[General]\n";
++		for (auto* t : kTriggers) {
++			f << "b" << t->key << " = " << int(t->on.load()) << "\n"
++			  << "b" << t->key << "Pee = " << int(t->pee.load()) << "\n"
++			  << "b" << t->key << "Poop = " << int(t->poop.load()) << "\n"
++			  << "i" << t->key << "Chance = " << t->chance.load() << "\n";
++		}
++		f << "iLowHealthPct = " << lowHealthPct.load() << "\n"
++		  << "bSoilOverlay = " << int(soilOverlay.load()) << "\n"
++		  << "iSoilAlpha = " << soilAlpha.load() << "\n"
++		  << "iSoilSlot = " << soilSlot.load() << "\n"
+ 		  << "bTimerPee = " << int(timerPee.load()) << "\n"
+ 		  << "iPeeHours = " << peeHours.load() << "\n"
+ 		  << "bTimerPoop = " << int(timerPoop.load()) << "\n"
