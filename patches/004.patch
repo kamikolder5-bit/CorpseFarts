@@ -1,0 +1,658 @@
+--- a/xmake.lua
++++ b/xmake.lua
+@@ -25,3 +25,18 @@
+     add_headerfiles("src/**.h")
+     add_includedirs("src")
+     set_pcxxheader("src/pch.h")
++
++-- FearWet (addon de Private Needs - Orgasm)
++target("FearWet")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "FearWet",
++        author = "CorpseFarts",
++        description = "Seguidoras que se mojan de miedo usando Private Needs - Orgasm"
++    })
++
++    add_files("fw/**.cpp")
++    add_headerfiles("fw/**.h")
++    add_includedirs("fw", "src")
++    set_pcxxheader("src/pch.h")
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -308,8 +308,8 @@
+ 			}
+ 
+ 			auto victim = a_event->actorDying->As<RE::Actor>();
+-			if (!victim || victim == RE::PlayerCharacter::GetSingleton()) {
+-				return RE::BSEventNotifyControl::kContinue;
++			if (!victim || victim == RE::PlayerCharacter::GetSingleton() || victim->IsChild()) {
++				return RE::BSEventNotifyControl::kContinue;  // nunca ninos
+ 			}
+ 
+ 			// solo personas, no animales ni criaturas
+--- /dev/null
++++ b/fw/Menu.cpp
+@@ -0,0 +1,125 @@
++// Menu de FearWet en SKSE Menu Framework. SKSEMenuFramework.h solo se incluye aqui.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Menu.h"
++#include "Settings.h"
++
++namespace
++{
++	bool ui_fear, ui_low, ui_monster, ui_hit, ui_net, ui_shock, ui_tPee, ui_tPoop;
++	int  ui_fearC, ui_lowC, ui_lowPct, ui_monsterC, ui_hitC, ui_cd, ui_shockC, ui_peeH, ui_poopH;
++
++	void Pull()
++	{
++		ui_fear = FW::fearSpell;
++		ui_fearC = FW::fearSpellChance;
++		ui_low = FW::lowHealth;
++		ui_lowC = FW::lowHealthChance;
++		ui_lowPct = FW::lowHealthPct;
++		ui_monster = FW::monster;
++		ui_monsterC = FW::monsterChance;
++		ui_hit = FW::powerHit;
++		ui_hitC = FW::powerHitChance;
++		ui_cd = FW::cooldownSec;
++		ui_net = FW::skyrimNet;
++		ui_shock = FW::shock;
++		ui_shockC = FW::shockChance;
++		ui_tPee = FW::timerPee;
++		ui_peeH = FW::peeHours;
++		ui_tPoop = FW::timerPoop;
++		ui_poopH = FW::poopHours;
++	}
++
++	void PushAndSave()
++	{
++		FW::fearSpell = ui_fear;
++		FW::fearSpellChance = ui_fearC;
++		FW::lowHealth = ui_low;
++		FW::lowHealthChance = ui_lowC;
++		FW::lowHealthPct = ui_lowPct;
++		FW::monster = ui_monster;
++		FW::monsterChance = ui_monsterC;
++		FW::powerHit = ui_hit;
++		FW::powerHitChance = ui_hitC;
++		FW::cooldownSec = ui_cd;
++		FW::skyrimNet = ui_net;
++		FW::shock = ui_shock;
++		FW::shockChance = ui_shockC;
++		FW::timerPee = ui_tPee;
++		FW::peeHours = ui_peeH;
++		FW::timerPoop = ui_tPoop;
++		FW::poopHours = ui_poopH;
++		FW::SaveSettings();
++	}
++
++	void Check(bool a_changed)
++	{
++		if (a_changed || ImGui::IsItemDeactivatedAfterEdit()) {
++			PushAndSave();
++		}
++	}
++
++	void __stdcall Render()
++	{
++		ImGui::TextWrapped("Solo afecta a tus seguidoras. Usa Private Needs - Orgasm: deja activado en PNO el mojarse de NPCs y apaga su sistema propio de NPCs/seguidores que orinan.");
++
++		ImGui::SeparatorText("Hechizo o grito de miedo");
++		Check(ImGui::Checkbox("Activar##fw1", &ui_fear));
++		ImGui::SliderInt("Probabilidad##fw1", &ui_fearC, 0, 100, "%d%%");
++		Check(false);
++
++		ImGui::SeparatorText("Poca vida en combate");
++		Check(ImGui::Checkbox("Activar##fw2", &ui_low));
++		ImGui::SliderInt("Probabilidad##fw2", &ui_lowC, 0, 100, "%d%%");
++		Check(false);
++		ImGui::SliderInt("Vida menor a##fw2", &ui_lowPct, 5, 75, "%d%%");
++		Check(false);
++
++		ImGui::SeparatorText("Pelear contra un monstruo enorme");
++		Check(ImGui::Checkbox("Activar##fw3", &ui_monster));
++		ImGui::SliderInt("Probabilidad##fw3", &ui_monsterC, 0, 100, "%d%%");
++		Check(false);
++
++		ImGui::SeparatorText("Golpe fuerte o furtivo");
++		Check(ImGui::Checkbox("Activar##fw4", &ui_hit));
++		ImGui::SliderInt("Probabilidad##fw4", &ui_hitC, 0, 100, "%d%%");
++		Check(false);
++
++		ImGui::SeparatorText("Hechizos electricos (se moja Y se caga encima)");
++		Check(ImGui::Checkbox("Activar##fw6", &ui_shock));
++		ImGui::SliderInt("Probabilidad##fw6", &ui_shockC, 0, 100, "%d%%");
++		Check(false);
++
++		ImGui::SeparatorText("Rutina (cada X horas de juego)");
++		Check(ImGui::Checkbox("Orinar normal##fw7", &ui_tPee));
++		ImGui::SliderInt("Cada##fw7", &ui_peeH, 1, 600, "%d horas");
++		Check(false);
++		Check(ImGui::Checkbox("Cagar normal (necesita PNO modificado)##fw8", &ui_tPoop));
++		ImGui::SliderInt("Cada##fw8", &ui_poopH, 1, 600, "%d horas");
++		Check(false);
++
++		ImGui::SeparatorText("General");
++		ImGui::SliderInt("Espera entre mojadas (misma NPC)##fw5", &ui_cd, 10, 900, "%d s");
++		Check(false);
++		Check(ImGui::Checkbox("Avisar a SkyrimNet el motivo##fw5", &ui_net));
++	}
++}
++
++namespace FW
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework no esta instalado: no habra menu");
++			return;
++		}
++		Pull();
++		SKSEMenuFramework::SetSection("Fear Wet");
++		SKSEMenuFramework::AddSectionItem("Ajustes", Render);
++		logger::info("Menu registrado");
++	}
++}
+--- /dev/null
++++ b/fw/Menu.h
+@@ -0,0 +1,6 @@
++#pragma once
++
++namespace FW
++{
++	void RegisterMenu();
++}
+--- /dev/null
++++ b/fw/Settings.h
+@@ -0,0 +1,30 @@
++#pragma once
++
++// FearWet: ajustes en Data/SKSE/Plugins/FearWet.ini
++namespace FW
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/FearWet.ini";
++
++	inline std::atomic<bool> fearSpell{ true };
++	inline std::atomic<int>  fearSpellChance{ 60 };
++	inline std::atomic<bool> lowHealth{ true };
++	inline std::atomic<int>  lowHealthChance{ 40 };
++	inline std::atomic<int>  lowHealthPct{ 25 };
++	inline std::atomic<bool> monster{ true };
++	inline std::atomic<int>  monsterChance{ 30 };
++	inline std::atomic<bool> powerHit{ true };
++	inline std::atomic<int>  powerHitChance{ 10 };
++	inline std::atomic<bool> shock{ true };           // hechizos electricos -> se moja y se caga encima
++	inline std::atomic<int>  shockChance{ 25 };
++
++	inline std::atomic<bool> timerPee{ true };        // orinar normal cada X horas de juego
++	inline std::atomic<int>  peeHours{ 8 };
++	inline std::atomic<bool> timerPoop{ false };      // cagar normal (necesita PNO modificado)
++	inline std::atomic<int>  poopHours{ 24 };
++
++	inline std::atomic<int>  cooldownSec{ 180 };
++	inline std::atomic<bool> skyrimNet{ true };
++
++	void LoadSettings();
++	void SaveSettings();
++}
+--- /dev/null
++++ b/fw/main.cpp
+@@ -0,0 +1,451 @@
++// FearWet: las seguidoras se mojan de miedo (y se cagan con electricidad) usando
++// Private Needs - Orgasm, y orinan/cagan normal cada X horas de juego.
++#include <unordered_map>
++#include <unordered_set>
++
++#include "Menu.h"
++#include "Settings.h"
++
++namespace
++{
++	constexpr RE::FormID kPNOConfigQuest = 0x87C;  // PNO_Config (tiene PNO_UtilityScript)
++	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
++	constexpr RE::FormID kActorTypeNPC = 0x13794;
++	constexpr RE::FormID kActorTypeDragon = 0x35D59;
++	constexpr RE::FormID kCurrentFollowerFaction = 0x5C84E;
++
++	RE::TESQuest*   g_pnoQuest = nullptr;
++	RE::BGSKeyword* g_npcKw = nullptr;
++	RE::BGSKeyword* g_dragonKw = nullptr;
++	RE::TESFaction* g_followerFaction = nullptr;
++
++	std::mutex                                                              g_lock;
++	std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_lastWet;
++	std::unordered_set<RE::FormID>                                          g_lowHealthDone;
++	std::unordered_map<RE::FormID, float>                                   g_lastPee;   // horas de juego
++	std::unordered_map<RE::FormID, float>                                   g_lastPoop;  // horas de juego
++
++	int RandomInt(int a_min, int a_max)
++	{
++		static thread_local std::mt19937 rng{ std::random_device{}() };
++		return std::uniform_int_distribution<int>(a_min, a_max)(rng);
++	}
++
++	bool Roll(int a_chance) { return a_chance > 0 && RandomInt(1, 100) <= a_chance; }
++
++	// ---------------------------------------------------------------------
++	// Ajustes (ini)
++	// ---------------------------------------------------------------------
++	std::string Trim(std::string s)
++	{
++		const auto ns = [](unsigned char c) { return !std::isspace(c); };
++		s.erase(s.begin(), std::find_if(s.begin(), s.end(), ns));
++		s.erase(std::find_if(s.rbegin(), s.rend(), ns).base(), s.end());
++		return s;
++	}
++
++	// ---------------------------------------------------------------------
++	// Quien cuenta: solo seguidoras mujeres adultas, vivas y cargadas
++	// ---------------------------------------------------------------------
++	bool IsFollower(RE::Actor* a)
++	{
++		return a->IsPlayerTeammate() || (g_followerFaction && a->IsInFaction(g_followerFaction));
++	}
++
++	bool Eligible(RE::Actor* a)
++	{
++		if (!a || a == RE::PlayerCharacter::GetSingleton() || a->IsDead() || !a->Is3DLoaded()) {
++			return false;
++		}
++		if (a->IsChild()) {
++			return false;  // nunca ninos
++		}
++		if (g_npcKw && !a->HasKeyword(g_npcKw)) {
++			return false;
++		}
++		auto base = a->GetActorBase();
++		if (!base || base->GetSex() != RE::SEX::kFemale) {
++			return false;
++		}
++		return IsFollower(a);
++	}
++
++	bool CooldownOk(RE::Actor* a)
++	{
++		std::scoped_lock l(g_lock);
++		const auto now = std::chrono::steady_clock::now();
++		auto       it = g_lastWet.find(a->GetFormID());
++		if (it != g_lastWet.end() && now - it->second < std::chrono::seconds(FW::cooldownSec.load())) {
++			return false;
++		}
++		g_lastWet[a->GetFormID()] = now;
++		return true;
++	}
++
++	// ---------------------------------------------------------------------
++	// Llamadas a PNO
++	// ---------------------------------------------------------------------
++	RE::VMHandle PNOHandle()
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !g_pnoQuest) {
++			return 0;
++		}
++		return vm->GetObjectHandlePolicy()->GetHandleForObject(RE::TESQuest::FORMTYPE, g_pnoQuest);
++	}
++
++	// PNO_UtilityScript.WetSelf(akActor, bladderLv=-1, Magnitude=-1, timeout=-1, bForce)
++	// bForce=false -> se moja; bForce=true -> se moja Y se caga (si los intestinos estan activos en PNO)
++	void PNOWetSelf(RE::Actor* a, bool a_poopToo)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		auto h = PNOHandle();
++		if (!vm || !h) {
++			logger::warn("PNO no encontrado (Private Needs - Orgasm.esp activo?)");
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a), static_cast<std::int32_t>(-1), -1.0f, static_cast<std::int32_t>(-1), static_cast<bool>(a_poopToo));
++		vm->DispatchMethodCall(h, "PNO_UtilityScript", "WetSelf", args, cb);
++	}
++
++	// PNO_ExcreteAnimStart(iExcreteType, actor, furniture): 1 = orinar, 2 = cagar
++	void PNOExcrete(RE::Actor* a, std::int32_t a_type)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		auto h = PNOHandle();
++		if (!vm || !h) {
++			return;
++		}
++		auto args = RE::MakeFunctionArguments(static_cast<std::int32_t>(a_type), static_cast<RE::TESForm*>(a), static_cast<RE::TESForm*>(nullptr));
++		vm->SendEvent(h, "OnExcreteAnimStart", args);
++	}
++
++	void TellSkyrimNet(RE::Actor* a, const std::string& a_text)
++	{
++		if (!FW::skyrimNet) {
++			return;
++		}
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("fear_wet"), RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, cb);
++	}
++
++	// ---------------------------------------------------------------------
++	// Accidente (en el hilo principal)
++	// ---------------------------------------------------------------------
++	void Accident(RE::ActorHandle a_handle, std::string a_reason, bool a_poopToo)
++	{
++		SKSE::GetTaskInterface()->AddTask([a_handle, a_reason, a_poopToo]() {
++			auto ap = a_handle.get();
++			auto a = ap.get();
++			if (!Eligible(a) || !CooldownOk(a)) {
++				return;
++			}
++			PNOWetSelf(a, a_poopToo);
++			const std::string name = a->GetDisplayFullName();
++			logger::info("{} -> {} ({})", name, a_poopToo ? "se moja y se caga" : "se moja", a_reason);
++			TellSkyrimNet(a, a_poopToo ?
++				std::format("{} lost control from {}: she wet herself and soiled herself, pee and feces running down her legs. The smell is obvious.", name, a_reason) :
++				std::format("{} wet herself from {}. There is a visible wet patch and the smell of urine.", name, a_reason));
++		});
++	}
++
++	void AccidentLater(RE::ActorHandle a_handle, std::string a_reason, bool a_poopToo, int a_ms)
++	{
++		std::thread([=]() {
++			std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
++			Accident(a_handle, a_reason, a_poopToo);
++		}).detach();
++	}
++
++	// ---------------------------------------------------------------------
++	// Eventos
++	// ---------------------------------------------------------------------
++	class Sinks :
++		public RE::BSTEventSink<RE::TESMagicEffectApplyEvent>,
++		public RE::BSTEventSink<RE::TESHitEvent>,
++		public RE::BSTEventSink<RE::TESCombatEvent>
++	{
++	public:
++		static Sinks* Get()
++		{
++			static Sinks s;
++			return &s;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESMagicEffectApplyEvent* e, RE::BSTEventSource<RE::TESMagicEffectApplyEvent>*) override
++		{
++			if (!e || !e->target) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto a = e->target->As<RE::Actor>();
++			if (!Eligible(a)) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto mgef = RE::TESForm::LookupByID<RE::EffectSetting>(e->magicEffect);
++			if (!mgef) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			if (FW::fearSpell && mgef->GetArchetype() == RE::EffectSetting::Archetype::kDemoralize && Roll(FW::fearSpellChance)) {
++				AccidentLater(a->GetHandle(), "sheer terror", false, 800);
++			} else if (FW::shock && mgef->IsHostile() && mgef->data.resistVariable == RE::ActorValue::kResistShock && Roll(FW::shockChance)) {
++				AccidentLater(a->GetHandle(), "being electrocuted", true, 300);
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
++		{
++			if (!e || !e->target) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto a = e->target->As<RE::Actor>();
++			if (!Eligible(a)) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			const auto handle = a->GetHandle();
++
++			if (FW::powerHit && (e->flags.any(RE::TESHitEvent::Flag::kPowerAttack) || e->flags.any(RE::TESHitEvent::Flag::kSneakAttack)) && Roll(FW::powerHitChance)) {
++				AccidentLater(handle, "a brutal hit", false, 600);
++			}
++
++			if (FW::lowHealth) {
++				// revisar la vida un momento despues del golpe
++				std::thread([handle]() {
++					std::this_thread::sleep_for(150ms);
++					SKSE::GetTaskInterface()->AddTask([handle]() {
++						auto ap = handle.get();
++						auto a = ap.get();
++						if (!Eligible(a)) {
++							return;
++						}
++						auto  av = a->AsActorValueOwner();
++						float cur = av->GetActorValue(RE::ActorValue::kHealth);
++						float max = av->GetPermanentActorValue(RE::ActorValue::kHealth);
++						if (max <= 0.0f || cur <= 0.0f || (cur / max) * 100.0f > FW::lowHealthPct.load()) {
++							return;
++						}
++						{
++							std::scoped_lock l(g_lock);
++							if (!g_lowHealthDone.insert(a->GetFormID()).second) {
++								return;  // una vez por pelea
++							}
++						}
++						if (Roll(FW::lowHealthChance)) {
++							Accident(handle, "fear of dying", false);
++						}
++					});
++				}).detach();
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESCombatEvent* e, RE::BSTEventSource<RE::TESCombatEvent>*) override
++		{
++			if (!e || !e->actor) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto a = e->actor->As<RE::Actor>();
++			if (!a) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++
++			if (e->newState.get() == RE::ACTOR_COMBAT_STATE::kNone) {
++				std::scoped_lock l(g_lock);
++				g_lowHealthDone.erase(a->GetFormID());
++				return RE::BSEventNotifyControl::kContinue;
++			}
++
++			if (e->newState.get() != RE::ACTOR_COMBAT_STATE::kCombat || !FW::monster || !e->targetActor || !Eligible(a)) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto t = e->targetActor->As<RE::Actor>();
++			if (!t) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			const bool dragon = g_dragonKw && t->HasKeyword(g_dragonKw);
++			const bool huge = (!g_npcKw || !t->HasKeyword(g_npcKw)) && t->GetHeight() >= a->GetHeight() * 1.3f;
++			if ((dragon || huge) && Roll(FW::monsterChance)) {
++				AccidentLater(a->GetHandle(), "facing a huge monster", false, 1500);
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++
++	// ---------------------------------------------------------------------
++	// Temporizador: orinar / cagar normal cada X horas de juego
++	// ---------------------------------------------------------------------
++	void CheckTimers()
++	{
++		auto cal = RE::Calendar::GetSingleton();
++		auto lists = RE::ProcessLists::GetSingleton();
++		if (!cal || !lists) {
++			return;
++		}
++		const float now = cal->GetHoursPassed();
++
++		for (auto& h : lists->highActorHandles) {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!Eligible(a) || a->IsInCombat()) {
++				continue;
++			}
++			const auto id = a->GetFormID();
++
++			if (FW::timerPee) {
++				auto [it, fresh] = g_lastPee.try_emplace(id, now);
++				if (!fresh && now - it->second >= static_cast<float>(FW::peeHours.load())) {
++					it->second = now;
++					PNOExcrete(a, 1);
++					logger::info("{} va a orinar", a->GetDisplayFullName());
++					continue;  // una cosa a la vez
++				}
++			}
++			if (FW::timerPoop) {
++				auto [it, fresh] = g_lastPoop.try_emplace(id, now);
++				if (!fresh && now - it->second >= static_cast<float>(FW::poopHours.load())) {
++					it->second = now;
++					PNOExcrete(a, 2);
++					logger::info("{} va a cagar", a->GetDisplayFullName());
++				}
++			}
++		}
++	}
++
++	void StartTimerThread()
++	{
++		std::thread([]() {
++			for (;;) {
++				std::this_thread::sleep_for(10s);
++				if (auto task = SKSE::GetTaskInterface()) {
++					task->AddTask([]() { CheckTimers(); });
++				}
++			}
++		}).detach();
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			g_npcKw = RE::TESForm::LookupByID<RE::BGSKeyword>(kActorTypeNPC);
++			g_dragonKw = RE::TESForm::LookupByID<RE::BGSKeyword>(kActorTypeDragon);
++			g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
++			if (auto dh = RE::TESDataHandler::GetSingleton()) {
++				g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
++			}
++			logger::info("PNO encontrado: {}", g_pnoQuest != nullptr);
++
++			if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
++				holder->AddEventSink<RE::TESMagicEffectApplyEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESCombatEvent>(Sinks::Get());
++			}
++			StartTimerThread();
++			FW::RegisterMenu();
++		} else if (m->type == SKSE::MessagingInterface::kPostLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
++			std::scoped_lock l(g_lock);
++			g_lastPee.clear();
++			g_lastPoop.clear();
++			g_lowHealthDone.clear();
++			g_lastWet.clear();
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) {
++			return;
++		}
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "FearWet.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++}
++
++namespace FW
++{
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		if (!f.is_open()) {
++			return;
++		}
++		std::string line;
++		while (std::getline(f, line)) {
++			line = Trim(line);
++			const auto eq = line.find('=');
++			if (line.empty() || line[0] == ';' || line[0] == '[' || eq == std::string::npos) {
++				continue;
++			}
++			const auto k = Trim(line.substr(0, eq));
++			int        v = 0;
++			try {
++				v = std::stoi(Trim(line.substr(eq + 1)));
++			} catch (...) {
++				continue;
++			}
++			if (k == "bFearSpell") fearSpell = v != 0;
++			else if (k == "iFearSpellChance") fearSpellChance = std::clamp(v, 0, 100);
++			else if (k == "bLowHealth") lowHealth = v != 0;
++			else if (k == "iLowHealthChance") lowHealthChance = std::clamp(v, 0, 100);
++			else if (k == "iLowHealthPct") lowHealthPct = std::clamp(v, 1, 99);
++			else if (k == "bMonster") monster = v != 0;
++			else if (k == "iMonsterChance") monsterChance = std::clamp(v, 0, 100);
++			else if (k == "bPowerHit") powerHit = v != 0;
++			else if (k == "iPowerHitChance") powerHitChance = std::clamp(v, 0, 100);
++			else if (k == "bShock") shock = v != 0;
++			else if (k == "iShockChance") shockChance = std::clamp(v, 0, 100);
++			else if (k == "bTimerPee") timerPee = v != 0;
++			else if (k == "iPeeHours") peeHours = std::clamp(v, 1, 600);
++			else if (k == "bTimerPoop") timerPoop = v != 0;
++			else if (k == "iPoopHours") poopHours = std::clamp(v, 1, 600);
++			else if (k == "iCooldownSec") cooldownSec = std::clamp(v, 0, 3600);
++			else if (k == "bSkyrimNet") skyrimNet = v != 0;
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f.is_open()) {
++			return;
++		}
++		f << "[General]\n"
++		  << "bFearSpell = " << int(fearSpell.load()) << "\n"
++		  << "iFearSpellChance = " << fearSpellChance.load() << "\n"
++		  << "bLowHealth = " << int(lowHealth.load()) << "\n"
++		  << "iLowHealthChance = " << lowHealthChance.load() << "\n"
++		  << "iLowHealthPct = " << lowHealthPct.load() << "\n"
++		  << "bMonster = " << int(monster.load()) << "\n"
++		  << "iMonsterChance = " << monsterChance.load() << "\n"
++		  << "bPowerHit = " << int(powerHit.load()) << "\n"
++		  << "iPowerHitChance = " << powerHitChance.load() << "\n"
++		  << "bShock = " << int(shock.load()) << "\n"
++		  << "iShockChance = " << shockChance.load() << "\n"
++		  << "bTimerPee = " << int(timerPee.load()) << "\n"
++		  << "iPeeHours = " << peeHours.load() << "\n"
++		  << "bTimerPoop = " << int(timerPoop.load()) << "\n"
++		  << "iPoopHours = " << poopHours.load() << "\n"
++		  << "iCooldownSec = " << cooldownSec.load() << "\n"
++		  << "bSkyrimNet = " << int(skyrimNet.load()) << "\n";
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	logger::info("FearWet cargado");
++	FW::LoadSettings();
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	return true;
++}
