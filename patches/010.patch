@@ -1,0 +1,222 @@
+diff -rN -U2 a/fw/Menu.cpp b/fw/Menu.cpp
+--- a/fw/Menu.cpp	2026-12-08 15:05:03.498894358 -0500
++++ b/fw/Menu.cpp	2026-12-08 15:05:03.500520141 -0500
+@@ -85,4 +85,31 @@
+ 	}
+ 
++	std::string ui_msgs[2];
++
++	void ListUi(int a_list, const char* a_button, const char* a_empty)
++	{
++		if (ImGui::Button(a_button)) {
++			ui_msgs[a_list] = FW::AddTargetNpc(a_list);
++		}
++		if (!ui_msgs[a_list].empty()) {
++			ImGui::TextWrapped("%s", ui_msgs[a_list].c_str());
++		}
++		const auto list = FW::GetNpcList(a_list);
++		if (list.empty()) {
++			ImGui::TextDisabled("%s", a_empty);
++		}
++		for (std::size_t i = 0; i < list.size(); ++i) {
++			ImGui::PushID(a_list * 1000 + static_cast<int>(i));
++			if (ImGui::SmallButton("Remove")) {
++				FW::RemoveNpc(a_list, i);
++				ImGui::PopID();
++				break;
++			}
++			ImGui::SameLine();
++			ImGui::Text("%s  (%s)", list[i].name.c_str(), list[i].file.c_str());
++			ImGui::PopID();
++		}
++	}
++
+ 	void __stdcall Render()
+ 	{
+@@ -100,25 +127,9 @@
+ 			FW::SaveSettings();
+ 		}
+-		if (ImGui::Button("Add NPC (crosshair or console selection)##add")) {
+-			ui_msg = FW::AddTargetNpc();
+-		}
+-		if (!ui_msg.empty()) {
+-			ImGui::TextWrapped("%s", ui_msg.c_str());
+-		}
+-		const auto list = FW::GetNpcList();
+-		if (list.empty()) {
+-			ImGui::TextDisabled("The NPC list is empty.");
+-		}
+-		for (std::size_t i = 0; i < list.size(); ++i) {
+-			ImGui::PushID(static_cast<int>(i));
+-			if (ImGui::SmallButton("Remove")) {
+-				FW::RemoveNpc(i);
+-				ImGui::PopID();
+-				break;
+-			}
+-			ImGui::SameLine();
+-			ImGui::Text("%s  (%s)", list[i].name.c_str(), list[i].file.c_str());
+-			ImGui::PopID();
+-		}
++		ListUi(FW::kListTargets, "Add NPC (crosshair or console selection)##add", "The NPC list is empty.");
++
++		ImGui::SeparatorText("No stain list");
++		ImGui::TextWrapped("NPCs here still pee/poop but never get the stain overlay (e.g. UBE bodies).");
++		ListUi(FW::kListNoStain, "Add to no-stain list (crosshair or console selection)##addns", "The no-stain list is empty.");
+ 
+ 		for (int i = 0; i < FW::kTriggerCount; ++i) {
+diff -rN -U2 a/fw/Settings.h b/fw/Settings.h
+--- a/fw/Settings.h	2026-12-08 15:05:03.498843899 -0500
++++ b/fw/Settings.h	2026-12-08 15:05:03.500450643 -0500
+@@ -64,7 +64,10 @@
+ 		std::string   name;
+ 	};
+-	std::vector<ListedNpc> GetNpcList();
+-	std::string            AddTargetNpc();  // crosshair or console-selected NPC; returns a status message
+-	void                   RemoveNpc(std::size_t a_index);
++	// list 0 = NPCs affected, list 1 = NPCs that never get the stain
++	inline constexpr int   kListTargets = 0;
++	inline constexpr int   kListNoStain = 1;
++	std::vector<ListedNpc> GetNpcList(int a_list);
++	std::string            AddTargetNpc(int a_list);  // crosshair or console-selected NPC; returns a status message
++	void                   RemoveNpc(int a_list, std::size_t a_index);
+ 
+ 	void LoadSettings();
+diff -rN -U2 a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 15:05:03.498905652 -0500
++++ b/fw/main.cpp	2026-12-08 15:05:03.500536392 -0500
+@@ -72,6 +72,6 @@
+ 	// Specific NPC list (saved in the ini as Npc = Plugin.esp|hexid|name)
+ 	std::mutex                     g_listLock;
+-	std::vector<FW::ListedNpc>     g_npcList;
+-	std::unordered_set<RE::FormID> g_npcIds;  // resolved base FormIDs
++	std::vector<FW::ListedNpc>     g_lists[2];
++	std::unordered_set<RE::FormID> g_ids[2];  // resolved base FormIDs
+ 
+ 	void ResolveNpcList()
+@@ -79,22 +79,26 @@
+ 		auto dh = RE::TESDataHandler::GetSingleton();
+ 		std::scoped_lock l(g_listLock);
+-		g_npcIds.clear();
+-		if (!dh) {
+-			return;
+-		}
+-		for (auto& n : g_npcList) {
+-			if (auto npc = dh->LookupForm<RE::TESNPC>(n.localId, n.file)) {
+-				g_npcIds.insert(npc->GetFormID());
++		for (int i = 0; i < 2; ++i) {
++			g_ids[i].clear();
++			if (!dh) {
++				continue;
++			}
++			for (auto& n : g_lists[i]) {
++				if (auto npc = dh->LookupForm<RE::TESNPC>(n.localId, n.file)) {
++					g_ids[i].insert(npc->GetFormID());
++				}
+ 			}
+ 		}
+ 	}
+ 
+-	bool IsListed(RE::Actor* a)
++	bool InList(RE::Actor* a, int a_list)
+ 	{
+-		auto base = a->GetActorBase();
++		auto base = a ? a->GetActorBase() : nullptr;
+ 		std::scoped_lock l(g_listLock);
+-		return base && g_npcIds.contains(base->GetFormID());
++		return base && g_ids[a_list].contains(base->GetFormID());
+ 	}
+ 
++	bool IsListed(RE::Actor* a) { return InList(a, FW::kListTargets); }
++
+ 	bool IsTarget(RE::Actor* a)
+ 	{
+@@ -227,4 +231,8 @@
+ 			return;
+ 		}
++		if (InList(ap.get(), FW::kListNoStain)) {
++			logger::info("{} is on the no-stain list: no overlay", ap->GetDisplayFullName());
++			return;
++		}
+ 		const std::int32_t slot = FW::soilSlot.load();
+ 		const std::string  texture = std::format("actors\\character\\CorpseFarts\\soil{}.dds", RandomInt(1, g_soilCount));
+@@ -732,5 +740,5 @@
+ 			logger::info("Dirt and Blood found: {}", g_dnbSoap != nullptr);
+ 			ResolveNpcList();
+-			logger::info("NPC list: {} entries", g_npcIds.size());
++			logger::info("NPC list: {} entries, no-stain list: {} entries", g_ids[0].size(), g_ids[1].size());
+ 
+ 			g_soilCount = 0;
+@@ -778,11 +786,11 @@
+ namespace FW
+ {
+-	std::vector<ListedNpc> GetNpcList()
++	std::vector<ListedNpc> GetNpcList(int a_list)
+ 	{
+ 		std::scoped_lock l(g_listLock);
+-		return g_npcList;
++		return g_lists[a_list];
+ 	}
+ 
+-	std::string AddTargetNpc()
++	std::string AddTargetNpc(int a_list)
+ 	{
+ 		RE::NiPointer<RE::TESObjectREFR> ref;
+@@ -813,25 +821,26 @@
+ 		{
+ 			std::scoped_lock l(g_listLock);
+-			for (auto& n : g_npcList) {
++			for (auto& n : g_lists[a_list]) {
+ 				if (n.localId == local && n.file == file->GetFilename()) {
+ 					return name + " is already on the list.";
+ 				}
+ 			}
+-			g_npcList.push_back({ std::string(file->GetFilename()), local, name });
++			g_lists[a_list].push_back({ std::string(file->GetFilename()), local, name });
+ 		}
+ 		ResolveNpcList();
+ 		SaveSettings();
+-		logger::info("Added to NPC list: {} ({} {:X})", name, file->GetFilename(), local);
++		logger::info("Added to list {}: {} ({} {:X})", a_list, name, file->GetFilename(), local);
+ 		return "Added: " + name;
+ 	}
+ 
+-	void RemoveNpc(std::size_t a_index)
++	void RemoveNpc(int a_list, std::size_t a_index)
+ 	{
+ 		{
+ 			std::scoped_lock l(g_listLock);
+-			if (a_index >= g_npcList.size()) {
++			auto& list = g_lists[a_list];
++			if (a_index >= list.size()) {
+ 				return;
+ 			}
+-			g_npcList.erase(g_npcList.begin() + static_cast<std::ptrdiff_t>(a_index));
++			list.erase(list.begin() + static_cast<std::ptrdiff_t>(a_index));
+ 		}
+ 		ResolveNpcList();
+@@ -853,5 +862,5 @@
+ 			}
+ 			const auto k = Trim(line.substr(0, eq));
+-			if (k == "Npc") {
++			if (k == "Npc" || k == "NoStain") {
+ 				const auto val = Trim(line.substr(eq + 1));
+ 				const auto p1 = val.find('|');
+@@ -864,5 +873,5 @@
+ 						n.name = p2 == std::string::npos ? "" : Trim(val.substr(p2 + 1));
+ 						std::scoped_lock l(g_listLock);
+-						g_npcList.push_back(std::move(n));
++						g_lists[k == "Npc" ? 0 : 1].push_back(std::move(n));
+ 					} catch (...) {
+ 					}
+@@ -937,7 +946,10 @@
+ 		f << "\n[NPCs]\n";
+ 		std::scoped_lock l(g_listLock);
+-		for (auto& n : g_npcList) {
++		for (auto& n : g_lists[0]) {
+ 			f << "Npc = " << n.file << "|" << std::format("{:X}", n.localId) << "|" << n.name << "\n";
+ 		}
++		for (auto& n : g_lists[1]) {
++			f << "NoStain = " << n.file << "|" << std::format("{:X}", n.localId) << "|" << n.name << "\n";
++		}
+ 	}
+ }
