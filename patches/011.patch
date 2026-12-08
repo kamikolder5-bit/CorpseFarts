@@ -1,0 +1,39 @@
+diff -rN -U2 a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 16:27:10.278743810 -0500
++++ b/fw/main.cpp	2026-12-08 16:27:10.280331391 -0500
+@@ -281,4 +281,17 @@
+ 	void TellSkyrimNet(RE::Actor* a, const std::string& a_text);
+ 
++	// SKSE mod event for SkyrimNet YAML triggers: event_name "FearWet_Accident",
++	// str_arg = follower_pee | follower_soiled | enemy_pee | enemy_soiled | player_soiled | clean
++	void SendFWEvent(RE::Actor* a, const char* a_kind)
++	{
++		if (!FW::skyrimNet || !a) {
++			return;
++		}
++		SKSE::ModCallbackEvent ev{ "FearWet_Accident", a_kind, 0.0f, a };
++		if (auto source = SKSE::GetModCallbackEventSource()) {
++			source->SendEvent(&ev);
++		}
++	}
++
+ 	// Quita la mancha (hilo principal)
+ 	void RemoveSoil(RE::Actor* a, const char* a_why)
+@@ -312,4 +325,5 @@
+ 		if (a->Is3DLoaded() && std::string_view(a_why) != "timer") {
+ 			TellSkyrimNet(a, std::format("{} washed off the filth and is clean again.", a->GetDisplayFullName()));
++			SendFWEvent(a, "clean");
+ 		}
+ 	}
+@@ -383,4 +397,5 @@
+ 			}
+ 			TellSkyrimNet(a, text);
++			SendFWEvent(a, enemy ? (poop ? "enemy_soiled" : "enemy_pee") : (poop ? "follower_soiled" : "follower_pee"));
+ 		});
+ 	}
+@@ -445,4 +460,5 @@
+ 							logger::info("Player shocked -> pee + stain");
+ 							TellSkyrimNet(p, std::format("{} was electrocuted and lost control: wet and soiled themselves, with a visible brown stain and a foul smell.", p->GetDisplayFullName()));
++							SendFWEvent(p, "player_soiled");
+ 						});
+ 					}).detach();
