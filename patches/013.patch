@@ -1,0 +1,233 @@
+diff -rN -U2 a/fw/Menu.cpp b/fw/Menu.cpp
+--- a/fw/Menu.cpp	2026-12-08 18:24:23.806770901 -0500
++++ b/fw/Menu.cpp	2026-12-08 18:24:23.808651362 -0500
+@@ -112,8 +112,34 @@
+ 	}
+ 
++	void CountsUi()
++	{
++		ImGui::SeparatorText("Accident counter");
++		const auto counts = FW::GetCounts();
++		static const char* kHeaders[] = { "Followers", "NPCs", "Player" };
++		for (int cat = 0; cat < 3; ++cat) {
++			ImGui::Text("%s", kHeaders[cat]);
++			bool any = false;
++			for (auto& c : counts) {
++				if (c.category != cat) {
++					continue;
++				}
++				any = true;
++				ImGui::BulletText("%s:  %u total  (pee %u, poop %u)", c.name.c_str(), c.pee + c.poop, c.pee, c.poop);
++			}
++			if (!any) {
++				ImGui::TextDisabled("  No accidents yet.");
++			}
++		}
++		if (ImGui::Button("Reset counter##resetcnt")) {
++			FW::ResetCounts();
++		}
++	}
++
+ 	void __stdcall Render()
+ 	{
+ 		ImGui::TextWrapped("Uses Private Needs - Orgasm: keep PNO NPC wetself ON and turn off PNO's own NPC/follower excretion.");
+ 
++		CountsUi();
++
+ 		ImGui::SeparatorText("Who is affected");
+ 		ui_mode = FW::targetMode.load();
+diff -rN -U2 a/fw/Settings.h b/fw/Settings.h
+--- a/fw/Settings.h	2026-12-08 18:24:23.806723341 -0500
++++ b/fw/Settings.h	2026-12-08 18:24:23.808607164 -0500
+@@ -71,4 +71,18 @@
+ 	void                   RemoveNpc(int a_list, std::size_t a_index);
+ 
++	// Accident counter (saved with the game)
++	inline constexpr int kCatFollower = 0;
++	inline constexpr int kCatNpc = 1;
++	inline constexpr int kCatPlayer = 2;
++	struct AccidentCount
++	{
++		std::string   name;
++		std::uint32_t pee = 0;
++		std::uint32_t poop = 0;
++		std::uint8_t  category = kCatFollower;
++	};
++	std::vector<AccidentCount> GetCounts();  // sorted by total, highest first
++	void                       ResetCounts();
++
+ 	void LoadSettings();
+ 	void SaveSettings();
+diff -rN -U2 a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 18:24:23.806789453 -0500
++++ b/fw/main.cpp	2026-12-08 18:24:23.808665933 -0500
+@@ -281,4 +281,53 @@
+ 	void TellSkyrimNet(RE::Actor* a, const std::string& a_text);
+ 
++	// Accident counter
++	std::mutex                                                g_countLock;
++	std::unordered_map<RE::FormID, FW::AccidentCount>         g_counts;
++
++	// Adds one accident and returns this character's new total
++	std::uint32_t CountAccident(RE::Actor* a, bool a_pee, bool a_poop, std::uint8_t a_cat)
++	{
++		std::scoped_lock l(g_countLock);
++		auto& c = g_counts[a->GetFormID()];
++		c.name = a->GetDisplayFullName();
++		c.category = a_cat;
++		if (a_pee) {
++			++c.pee;
++		}
++		if (a_poop) {
++			++c.poop;
++		}
++		return c.pee + c.poop;
++	}
++
++	std::string Ordinal(std::uint32_t n)
++	{
++		const char* suf = "th";
++		if (n % 100 < 11 || n % 100 > 13) {
++			switch (n % 10) {
++			case 1:
++				suf = "st";
++				break;
++			case 2:
++				suf = "nd";
++				break;
++			case 3:
++				suf = "rd";
++				break;
++			default:
++				break;
++			}
++		}
++		return std::to_string(n) + suf;
++	}
++
++	std::string CountNote(const std::string& a_name, std::uint32_t a_total)
++	{
++		if (a_total <= 1) {
++			return " This is the first time " + a_name + " has had an accident like this.";
++		}
++		return " This is already the " + Ordinal(a_total) + " accident " + a_name + " has had.";
++	}
++
+ 	// SkyrimNet: the given actor speaks/reacts to the narration right away
+ 	void NarrateBy(RE::Actor* a_speaker, const std::string& a_text)
+@@ -411,4 +460,6 @@
+ 				text = std::format("{} wet herself from {}. There is a visible wet patch and the smell of urine.", name, a_reason);
+ 			}
++			const std::uint32_t total = CountAccident(a, pee, poop, enemy || !IsFollower(a) ? FW::kCatNpc : FW::kCatFollower);
++			text += CountNote(name, total);
+ 			if (enemy) {
+ 				TellSkyrimNet(a, text);
+@@ -480,5 +531,7 @@
+ 							ApplySoil(handle);
+ 							logger::info("Player shocked -> pee + stain");
+-							TellSkyrimNet(p, std::format("{} was electrocuted and lost control: wet and soiled themselves, with a visible brown stain and a foul smell.", p->GetDisplayFullName()));
++							const std::string pname = p->GetDisplayFullName();
++							const std::uint32_t total = CountAccident(p, true, true, FW::kCatPlayer);
++							TellSkyrimNet(p, std::format("{} was electrocuted and lost control: wet and soiled themselves, with a visible brown stain and a foul smell.", pname) + CountNote(pname, total));
+ 							SendFWEvent(p, "player_soiled");
+ 						});
+@@ -706,7 +759,56 @@
+ 	constexpr std::uint32_t kSerID = 'FWET';
+ 	constexpr std::uint32_t kSerSoil = 'SOIL';
++	constexpr std::uint32_t kSerCount = 'CNTS';
++
++	void SaveCounts(SKSE::SerializationInterface* a_intfc)
++	{
++		std::scoped_lock l(g_countLock);
++		if (!a_intfc->OpenRecord(kSerCount, 1)) {
++			return;
++		}
++		a_intfc->WriteRecordData(static_cast<std::uint32_t>(g_counts.size()));
++		for (auto& [id, c] : g_counts) {
++			a_intfc->WriteRecordData(id);
++			a_intfc->WriteRecordData(c.pee);
++			a_intfc->WriteRecordData(c.poop);
++			a_intfc->WriteRecordData(c.category);
++			const auto len = static_cast<std::uint32_t>(std::min<std::size_t>(c.name.size(), 256));
++			a_intfc->WriteRecordData(len);
++			if (len) {
++				a_intfc->WriteRecordData(c.name.data(), len);
++			}
++		}
++	}
++
++	void LoadCounts(SKSE::SerializationInterface* a_intfc)
++	{
++		std::uint32_t n = 0;
++		a_intfc->ReadRecordData(n);
++		std::scoped_lock l(g_countLock);
++		g_counts.clear();
++		for (std::uint32_t i = 0; i < n; ++i) {
++			RE::FormID        id = 0, newId = 0;
++			FW::AccidentCount c;
++			std::uint32_t     len = 0;
++			a_intfc->ReadRecordData(id);
++			a_intfc->ReadRecordData(c.pee);
++			a_intfc->ReadRecordData(c.poop);
++			a_intfc->ReadRecordData(c.category);
++			a_intfc->ReadRecordData(len);
++			if (len > 256) {
++				break;
++			}
++			c.name.resize(len);
++			if (len) {
++				a_intfc->ReadRecordData(c.name.data(), len);
++			}
++			g_counts[a_intfc->ResolveFormID(id, newId) ? newId : id] = std::move(c);
++		}
++		logger::info("Accident counts loaded: {}", g_counts.size());
++	}
+ 
+ 	void OnSave(SKSE::SerializationInterface* a_intfc)
+ 	{
++		SaveCounts(a_intfc);
+ 		std::scoped_lock l(g_lock);
+ 		if (!a_intfc->OpenRecord(kSerSoil, 1)) {
+@@ -726,4 +828,8 @@
+ 		std::uint32_t type, version, length;
+ 		while (a_intfc->GetNextRecordInfo(type, version, length)) {
++			if (type == kSerCount) {
++				LoadCounts(a_intfc);
++				continue;
++			}
+ 			if (type != kSerSoil) {
+ 				continue;
+@@ -749,4 +855,8 @@
+ 	void OnRevert(SKSE::SerializationInterface*)
+ 	{
++		{
++			std::scoped_lock lc(g_countLock);
++			g_counts.clear();
++		}
+ 		std::scoped_lock l(g_lock);
+ 		g_soiled.clear();
+@@ -823,4 +933,24 @@
+ namespace FW
+ {
++	std::vector<AccidentCount> GetCounts()
++	{
++		std::vector<AccidentCount> out;
++		{
++			std::scoped_lock l(g_countLock);
++			for (auto& [id, c] : g_counts) {
++				out.push_back(c);
++			}
++		}
++		std::sort(out.begin(), out.end(), [](const AccidentCount& x, const AccidentCount& y) { return x.pee + x.poop > y.pee + y.poop; });
++		return out;
++	}
++
++	void ResetCounts()
++	{
++		std::scoped_lock l(g_countLock);
++		g_counts.clear();
++		logger::info("Accident counter reset");
++	}
++
+ 	std::vector<ListedNpc> GetNpcList(int a_list)
+ 	{
