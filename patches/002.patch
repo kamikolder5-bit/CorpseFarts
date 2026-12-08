@@ -1,0 +1,265 @@
+--- a/src/Settings.h
++++ b/src/Settings.h
+@@ -16,6 +16,12 @@
+ 	inline std::atomic<bool>  skyrimNet{ true };    // avisar a SkyrimNet
+ 	inline std::atomic<bool>  skyrimNetTalk{ false }; // reaccion inmediata
+ 
++	// Cagarse (solo mujeres, solo si hubo pedo)
++	inline std::atomic<bool>  soilEnabled{ true };
++	inline std::atomic<int>   femaleSoilChance{ 30 };  // % de los pedos de mujeres que ademas se cagan
++	inline std::atomic<float> soilAlpha{ 1.0f };       // opacidad 0-1
++	inline std::atomic<int>   overlaySlot{ 15 };       // Body [Ovl15] = slot 16
++
+ 	void Load();
+ 	void Save();
+ }
+--- a/src/Settings.cpp
++++ b/src/Settings.cpp
+@@ -57,6 +57,14 @@
+ 					skyrimNet = std::stoi(value) != 0;
+ 				} else if (key == "bSkyrimNetTalk") {
+ 					skyrimNetTalk = std::stoi(value) != 0;
++				} else if (key == "bSoilEnabled") {
++					soilEnabled = std::stoi(value) != 0;
++				} else if (key == "iFemaleSoilChance") {
++					femaleSoilChance = std::clamp(std::stoi(value), 0, 100);
++				} else if (key == "fSoilAlpha") {
++					soilAlpha = std::clamp(std::stof(value), 0.0f, 1.0f);
++				} else if (key == "iOverlaySlot") {
++					overlaySlot = std::clamp(std::stoi(value), 0, 31);
+ 				}
+ 			} catch (...) {
+ 				logger::warn("Valor invalido en el ini: {} = {}", key, value);
+@@ -88,5 +96,9 @@
+ 		file << "fVolume = " << volume.load() << "\n";
+ 		file << "bSkyrimNet = " << (skyrimNet.load() ? 1 : 0) << "\n";
+ 		file << "bSkyrimNetTalk = " << (skyrimNetTalk.load() ? 1 : 0) << "\n";
++		file << "bSoilEnabled = " << (soilEnabled.load() ? 1 : 0) << "\n";
++		file << "iFemaleSoilChance = " << femaleSoilChance.load() << "\n";
++		file << "fSoilAlpha = " << soilAlpha.load() << "\n";
++		file << "iOverlaySlot = " << overlaySlot.load() << "\n";
+ 	}
+ }
+--- a/src/Menu.cpp
++++ b/src/Menu.cpp
+@@ -20,6 +20,10 @@
+ 	int   uiVolume = 100;
+ 	bool  uiNet = true;
+ 	bool  uiNetTalk = false;
++	bool  uiSoil = true;
++	int   uiSoilChance = 30;
++	int   uiSoilAlpha = 100;
++	int   uiSlot = 16;
+ 
+ 	void PullFromSettings()
+ 	{
+@@ -32,6 +36,10 @@
+ 		uiVolume = static_cast<int>(Settings::volume * 100.0f + 0.5f);
+ 		uiNet = Settings::skyrimNet;
+ 		uiNetTalk = Settings::skyrimNetTalk;
++		uiSoil = Settings::soilEnabled;
++		uiSoilChance = Settings::femaleSoilChance;
++		uiSoilAlpha = static_cast<int>(Settings::soilAlpha * 100.0f + 0.5f);
++		uiSlot = Settings::overlaySlot + 1;
+ 	}
+ 
+ 	void PushToSettingsAndSave()
+@@ -48,6 +56,10 @@
+ 		Settings::volume = uiVolume / 100.0f;
+ 		Settings::skyrimNet = uiNet;
+ 		Settings::skyrimNetTalk = uiNetTalk;
++		Settings::soilEnabled = uiSoil;
++		Settings::femaleSoilChance = uiSoilChance;
++		Settings::soilAlpha = uiSoilAlpha / 100.0f;
++		Settings::overlaySlot = uiSlot - 1;
+ 		Settings::Save();
+ 	}
+ 
+@@ -83,6 +95,16 @@
+ 		SaveIfEdited(false);
+ 		ImGui::TextWrapped("Si el cuerpo sale volando, baja la fuerza. Si no se mueve, subela.");
+ 
++		ImGui::SeparatorText("Cagarse (solo mujeres)");
++		SaveIfEdited(ImGui::Checkbox("Activar overlay##cf", &uiSoil));
++		ImGui::SliderInt("Probabilidad (de los pedos)##cf", &uiSoilChance, 0, 100, "%d%%");
++		SaveIfEdited(false);
++		ImGui::SliderInt("Opacidad##cf", &uiSoilAlpha, 0, 100, "%d%%");
++		SaveIfEdited(false);
++		ImGui::SliderInt("Slot de overlay del cuerpo##cf", &uiSlot, 1, 32, "%d");
++		SaveIfEdited(false);
++		ImGui::TextWrapped("Solo puede pasar cuando el cadaver se pedorrea. Usa un slot que no usen tus tatuajes.");
++
+ 		ImGui::SeparatorText("SkyrimNet");
+ 		SaveIfEdited(ImGui::Checkbox("Avisar a SkyrimNet##cf", &uiNet));
+ 		SaveIfEdited(ImGui::Checkbox("Reaccion inmediata (un NPC comenta enseguida)##cf", &uiNetTalk));
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -7,8 +7,11 @@
+ 	constexpr int        kMaxSounds = 30;
+ 	constexpr auto       kSoundFolder = "Data/Sound/FX/CorpseFarts";
+ 
++	constexpr auto       kSoilFolder = "Data/textures/actors/character/CorpseFarts";
++
+ 	RE::BGSKeyword* g_npcKeyword = nullptr;
+ 	int             g_soundCount = 0;
++	int             g_soilCount = 0;
+ 
+ 	std::mt19937& Rng()
+ 	{
+@@ -42,6 +45,17 @@
+ 			g_soundCount = i;
+ 		}
+ 		logger::info("Sonidos encontrados: {}", g_soundCount);
++
++		g_soilCount = 0;
++		for (int i = 1; i <= 10; ++i) {
++			const auto path = std::format("{}/soil{}.dds", kSoilFolder, i);
++			std::error_code ec;
++			if (!std::filesystem::exists(path, ec)) {
++				break;
++			}
++			g_soilCount = i;
++		}
++		logger::info("Texturas de overlay encontradas: {}", g_soilCount);
+ 	}
+ 
+ 	// -----------------------------------------------------------------------
+@@ -126,7 +140,7 @@
+ 	// -----------------------------------------------------------------------
+ 	// SKYRIMNET (llama a SkyrimNetApi de Papyrus)
+ 	// -----------------------------------------------------------------------
+-	void TellSkyrimNet(RE::Actor* a_victim, RE::Actor* a_killer)
++	void TellSkyrimNet(RE::Actor* a_victim, RE::Actor* a_killer, bool a_soiled)
+ 	{
+ 		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+ 		if (!vm) {
+@@ -134,9 +148,9 @@
+ 		}
+ 
+ 		const std::string name = a_victim->GetDisplayFullName();
+-		const std::string text = std::format(
+-			"A few seconds after dying, the corpse of {} let out a loud, audible fart as the body relaxed. Anyone nearby could hear it.",
+-			name);
++		const std::string text = a_soiled ?
++			std::format("A few seconds after dying, the corpse of {} let out a loud, wet fart as the body relaxed, and her bowels gave way, soiling her between the buttocks. A foul stench spreads from the body.", name) :
++			std::format("A few seconds after dying, the corpse of {} let out a loud, audible fart as the body relaxed. Anyone nearby could hear it.", name);
+ 
+ 		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback;
+ 
+@@ -161,20 +175,80 @@
+ 
+ 	// -----------------------------------------------------------------------
+ 	// EVENTO SKSE para triggers YAML de SkyrimNet (event_name CorpseFarts_Fart)
+-	// str_arg = "female" o "male", sender = el cadaver
++	// str_arg = "female_fart", "female_fart_soiled" o "male_fart"; sender = el cadaver
+ 	// -----------------------------------------------------------------------
+-	void SendModEvent(RE::Actor* a_victim)
++	void SendModEvent(RE::Actor* a_victim, bool a_female, bool a_soiled)
+ 	{
+-		auto base = a_victim->GetActorBase();
+-		const bool female = base && base->GetSex() == RE::SEX::kFemale;
++		const char* arg = a_female ? (a_soiled ? "female_fart_soiled" : "female_fart") : "male_fart";
+ 
+-		SKSE::ModCallbackEvent ev{ "CorpseFarts_Fart", female ? "female" : "male", 0.0f, a_victim };
++		SKSE::ModCallbackEvent ev{ "CorpseFarts_Fart", arg, a_soiled ? 1.0f : 0.0f, a_victim };
+ 		if (auto source = SKSE::GetModCallbackEventSource()) {
+ 			source->SendEvent(&ev);
+ 		}
+ 	}
+ 
+ 	// -----------------------------------------------------------------------
++	// OVERLAY (RaceMenu / NiOverride, como hace SlaveTats)
++	// -----------------------------------------------------------------------
++	void CallNiOverride(const char* a_fn, RE::BSScript::IFunctionArguments* a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> callback;
++		if (!vm->DispatchStaticCall("NiOverride", a_fn, a_args, callback)) {
++			logger::warn("NiOverride.{} fallo (RaceMenu instalado?)", a_fn);
++		}
++	}
++
++	void ApplySoil(RE::ObjectRefHandle a_handle)
++	{
++		auto ref = a_handle.get();
++		if (!ref) {
++			return;
++		}
++
++		const int         texIndex = RandomInt(1, g_soilCount);
++		const std::string texture = std::format("actors\\character\\CorpseFarts\\soil{}.dds", texIndex);
++		const std::string node = std::format("Body [Ovl{}]", Settings::overlaySlot.load());
++		const float       alpha = Settings::soilAlpha;
++
++		// 1) que RaceMenu cree los overlays en este NPC
++		CallNiOverride("AddOverlays", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(ref.get())));
++
++		logger::info("Overlay: {} -> {} en {}", ref->GetDisplayFullName(), texture, node);
++
++		// 2) poner textura, color, brillo y opacidad (despues de medio segundo)
++		std::thread([a_handle, texture, node, alpha]() {
++			std::this_thread::sleep_for(500ms);
++			SKSE::GetTaskInterface()->AddTask([a_handle, texture, node, alpha]() {
++				auto r = a_handle.get();
++				if (!r || !r->Is3DLoaded()) {
++					return;
++				}
++				auto* obj = static_cast<RE::TESObjectREFR*>(r.get());
++				const RE::BSFixedString nodeName(node.c_str());
++				CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString(texture.c_str()), false));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0xFFFFFF), false));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(0), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0), false));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(1), static_cast<std::int32_t>(-1), 1.0f, false));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(obj, true, RE::BSFixedString(nodeName), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), alpha, false));
++			});
++
++			// 3) aplicar
++			std::this_thread::sleep_for(300ms);
++			SKSE::GetTaskInterface()->AddTask([a_handle]() {
++				auto r = a_handle.get();
++				if (!r) {
++					return;
++				}
++				CallNiOverride("ApplyNodeOverrides", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(r.get())));
++			});
++		}).detach();
++	}
++
++	// -----------------------------------------------------------------------
+ 	// LO QUE PASA DESPUES DE LA ESPERA
+ 	// -----------------------------------------------------------------------
+ 	void DoFart(RE::ObjectRefHandle a_victim, RE::ObjectRefHandle a_killer)
+@@ -189,7 +263,20 @@
+ 		}
+ 
+ 		PlayFart(victim);
+-		SendModEvent(victim);
++
++		auto       base = victim->GetActorBase();
++		const bool female = base && base->GetSex() == RE::SEX::kFemale;
++
++		bool soiled = false;
++		if (female && Settings::soilEnabled && g_soilCount > 0) {
++			const int soilChance = Settings::femaleSoilChance;
++			if (soilChance > 0 && RandomInt(1, 100) <= soilChance) {
++				soiled = true;
++				ApplySoil(a_victim);
++			}
++		}
++
++		SendModEvent(victim, female, soiled);
+ 
+ 		if (Settings::shakeEnabled && Settings::shakeStrength > 0.0f) {
+ 			ShakeCorpse(a_victim);
+@@ -198,7 +285,7 @@
+ 		if (Settings::skyrimNet) {
+ 			auto killerRef = a_killer.get();
+ 			auto killer = killerRef ? killerRef->As<RE::Actor>() : nullptr;
+-			TellSkyrimNet(victim, killer);
++			TellSkyrimNet(victim, killer, soiled);
+ 		}
+ 	}
+ 
