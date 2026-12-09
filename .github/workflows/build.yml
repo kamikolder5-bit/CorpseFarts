@@ -47,6 +47,9 @@ jobs:
           mkdir -p counter/SKSE/Plugins
           cp build/windows/x64/releasedbg/AccidentCounter.dll counter/SKSE/Plugins/
           cp build/windows/x64/releasedbg/AccidentCounter.pdb counter/SKSE/Plugins/ || true
+          mkdir -p serana/SKSE/Plugins
+          cp build/windows/x64/releasedbg/SeranasSecret.dll serana/SKSE/Plugins/
+          cp build/windows/x64/releasedbg/SeranasSecret.pdb serana/SKSE/Plugins/ || true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -62,3 +65,8 @@ jobs:
         with:
           name: AccidentCounter-mod
           path: counter/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SeranasSecret-mod
+          path: serana/
