@@ -1,0 +1,139 @@
+diff -ruN b/mc/main.cpp c/mc/main.cpp
+--- b/mc/main.cpp	2026-12-09 15:03:50.785212044 -0500
++++ c/mc/main.cpp	2026-12-09 16:01:07.666087818 -0500
+@@ -19,8 +19,6 @@
+ 	std::chrono::steady_clock::time_point g_lastTick{};
+ 	std::chrono::steady_clock::time_point g_lastThird{};
+ 
+-	RE::NiPoint3 g_lastIn{}, g_lastOut{};
+-	bool         g_haveLast{ false };
+ 
+ 	constexpr float kPi = 3.14159265f;
+ 	constexpr float kDeg = kPi / 180.0f;
+@@ -56,6 +54,35 @@
+ 
+ 	float Approach(float a_cur, float a_target, float a_k) { return a_cur + (a_target - a_cur) * a_k; }
+ 
++	RE::NiPoint3 g_lastApplied{};
++	RE::NiPoint3 g_lastBase{};
++	bool         g_haveApplied{ false };
++
++	bool HasOffset() { return std::abs(g_cur.distance) > 0.01f || std::abs(g_cur.side) > 0.01f || std::abs(g_cur.height) > 0.01f; }
++
++	RE::NiPoint3 Offset(const RE::NiPoint3& a_pos)
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!player || !HasOffset()) {
++			return a_pos;
++		}
++		const auto   ppos = player->GetPosition();
++		RE::NiPoint3 back{ a_pos.x - ppos.x, a_pos.y - ppos.y, 0.0f };
++		if (back.Length() < 1.0f) {
++			back = { 0.0f, -1.0f, 0.0f };
++		}
++		back.Unitize();
++		const RE::NiPoint3 fwd = -back;
++		const RE::NiPoint3 right{ fwd.y, -fwd.x, 0.0f };
++		RE::NiPoint3       out = a_pos;
++		out += back * g_cur.distance;
++		out += right * g_cur.side;
++		out.z += g_cur.height;
++		return out;
++	}
++
++	bool Near(const RE::NiPoint3& a, const RE::NiPoint3& b) { return (a - b).SqrLength() < 0.01f; }
++
+ 	// ---------------- ThirdPersonState::Update ----------------
+ 	struct ThirdPersonUpdate
+ 	{
+@@ -104,40 +131,57 @@
+ 			} else {
+ 				g_appliedYaw = 0.0f;  // the game re-centred the camera; nothing to undo
+ 			}
+-			if (player) {
++			{
+ 				const float want = g_cur.pitch * kDeg;
+-				player->data.angle.x = std::clamp(player->data.angle.x + (want - g_appliedPitch), -1.5f, 1.5f);
++				if (a_state && a_state->freeRotationEnabled) {
++					a_state->freeRotation.y += want - g_appliedPitch;
++				} else if (player) {
++					player->data.angle.x = std::clamp(player->data.angle.x + (want - g_appliedPitch), -1.5f, 1.5f);
++				}
+ 				g_appliedPitch = want;
+ 			}
+ 
+ 			_func(a_state, a_next);
+ 
+-			if (!a_state || !player) {
++			// the game already placed the camera node during Update: move it (and the stored position)
++			const bool hadApplied = g_haveApplied;
++			g_haveApplied = false;
++			if (!a_state || !HasOffset()) {
+ 				return;
+ 			}
+-			auto& t = a_state->translation;
+-			// if the game did not recompute the position this frame, start from the clean one
+-			if (g_haveLast && t == g_lastOut) {
+-				t = g_lastIn;
+-			}
+-			const RE::NiPoint3 clean = t;
+-			const bool any = std::abs(g_cur.distance) > 0.01f || std::abs(g_cur.side) > 0.01f || std::abs(g_cur.height) > 0.01f;
+-			if (any) {
+-				const auto ppos = player->GetPosition();
+-				RE::NiPoint3 back{ t.x - ppos.x, t.y - ppos.y, 0.0f };
+-				if (back.Length() < 1.0f) {
+-					back = { 0.0f, -1.0f, 0.0f };
++			// if the game did not recompute the position this frame, start again from the clean one
++			RE::NiPoint3 base = a_state->translation;
++			if (hadApplied && Near(base, g_lastApplied)) {
++				base = g_lastBase;
++			}
++			g_lastBase = base;
++			const RE::NiPoint3 pos = Offset(base);
++			a_state->translation = pos;
++			if (auto cam = a_state->camera) {
++				if (auto& root = cam->cameraRoot) {
++					root->local.translate = pos;
++					root->world.translate = pos;
++					RE::NiUpdateData ud{};
++					root->Update(ud);
+ 				}
+-				back.Unitize();
+-				const RE::NiPoint3 fwd = -back;
+-				const RE::NiPoint3 right{ fwd.y, -fwd.x, 0.0f };
+-				t += back * g_cur.distance;
+-				t += right * g_cur.side;
+-				t.z += g_cur.height;
+-			}
+-			g_lastIn = clean;
+-			g_lastOut = t;
+-			g_haveLast = true;
++			}
++			g_lastApplied = pos;
++			g_haveApplied = true;
++		}
++		static inline REL::Relocation<decltype(thunk)> _func;
++	};
++
++	// ---------------- ThirdPersonState::GetTranslation ----------------
++	// The camera position the game actually uses: offsets are added here.
++	struct ThirdPersonGetTranslation
++	{
++		static void thunk(RE::ThirdPersonState* a_state, RE::NiPoint3& a_out)
++		{
++			_func(a_state, a_out);
++			if (!HasOffset() || (g_haveApplied && Near(a_out, g_lastApplied))) {
++				return;  // nothing to do, or the offset is already in it
++			}
++			a_out = Offset(a_out);
+ 		}
+ 		static inline REL::Relocation<decltype(thunk)> _func;
+ 	};
+@@ -171,6 +215,7 @@
+ 	{
+ 		REL::Relocation<std::uintptr_t> tps{ RE::VTABLE_ThirdPersonState[0] };
+ 		ThirdPersonUpdate::_func = tps.write_vfunc(0x3, ThirdPersonUpdate::thunk);
++		ThirdPersonGetTranslation::_func = tps.write_vfunc(0x5, ThirdPersonGetTranslation::thunk);
+ 		REL::Relocation<std::uintptr_t> tween{ RE::VTABLE_TweenMenuCameraState[0] };
+ 		TweenUpdate::_func = tween.write_vfunc(0x3, TweenUpdate::thunk);
+ 		logger::info("Camera hooks installed");
