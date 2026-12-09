@@ -1,0 +1,541 @@
+diff -ruN a/mc/Menu.cpp b/mc/Menu.cpp
+--- a/mc/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/mc/Menu.cpp	2026-12-09 15:03:50.785174799 -0500
+@@ -0,0 +1,157 @@
++// Menu Camera page (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace
++{
++	// edits a copy and pushes it back; saves when a widget is released
++	void Commit(const MC::Config& a_cfg, bool a_save)
++	{
++		MC::SetConfig(a_cfg);
++		if (a_save) {
++			MC::SaveSettings();
++		}
++	}
++
++	bool Saved() { return ImGui::IsItemDeactivatedAfterEdit(); }
++
++	void RenderMenuPage(int i)
++	{
++		auto c = MC::GetConfig();
++		auto& m = c.menus[i];
++		const std::string id = std::to_string(i);
++		bool changed = false, save = false;
++
++		if (i == 0) {
++			ImGui::TextWrapped("Used for every menu when 'Use one setting for all menus' is on (General page).");
++		} else if (c.oneForAll) {
++			ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "'Use one setting for all menus' is on: the All Menus page is used instead.");
++		}
++
++		if (ImGui::Checkbox(("Enabled##en" + id).c_str(), &m.enabled)) {
++			changed = save = true;
++		}
++		ImGui::TextDisabled("Off = this menu keeps the normal camera.");
++
++		ImGui::SeparatorText("Position");
++		changed |= ImGui::SliderFloat(("Distance##d" + id).c_str(), &m.distance, -400.0f, 400.0f, "%.0f");
++		save |= Saved();
++		ImGui::TextDisabled("Negative = closer to the character, positive = farther.");
++		changed |= ImGui::SliderFloat(("Side offset (X)##x" + id).c_str(), &m.side, -200.0f, 200.0f, "%.0f");
++		save |= Saved();
++		ImGui::TextDisabled("Negative = left, positive = right. Puts the character in a corner of the screen.");
++		changed |= ImGui::SliderFloat(("Height offset (Z)##z" + id).c_str(), &m.height, -200.0f, 200.0f, "%.0f");
++		save |= Saved();
++		changed |= ImGui::SliderFloat(("Pitch##p" + id).c_str(), &m.pitch, -45.0f, 45.0f, "%.0f deg");
++		save |= Saved();
++		ImGui::TextDisabled("Tilts the real camera. If it tilts the wrong way, use the opposite sign.");
++
++		ImGui::SeparatorText("Rotation");
++		if (ImGui::Checkbox(("Face character##f" + id).c_str(), &m.face)) {
++			changed = save = true;
++		}
++		ImGui::TextDisabled("Turns the real camera to the front of your character. With True Directional\nMovement, 'forward' then walks toward the camera. Needs free camera rotation.");
++
++		ImGui::SeparatorText("Transition");
++		changed |= ImGui::SliderFloat(("Transition speed##s" + id).c_str(), &m.speed, 0.5f, 30.0f, "%.1f");
++		save |= Saved();
++		ImGui::TextDisabled("Low = slow and smooth, high = fast.");
++
++		ImGui::Separator();
++		bool prev = c.preview == i;
++		if (ImGui::Checkbox(("Preview in gameplay##pv" + id).c_str(), &prev)) {
++			c.preview = prev ? i : -1;
++			changed = true;
++		}
++		ImGui::TextDisabled("Keeps this camera on after you close this window, to see it live. Turn it off when done.");
++
++		if (ImGui::Button(("Copy to all menus##cp" + id).c_str())) {
++			for (int j = 0; j < MC::kCount; ++j) {
++				if (j != i) {
++					c.menus[j] = m;
++				}
++			}
++			changed = save = true;
++		}
++		ImGui::SameLine();
++		if (ImGui::Button(("Reset##rs" + id).c_str())) {
++			m = MC::MenuCfg{};
++			changed = save = true;
++		}
++
++		if (changed || save) {
++			Commit(c, save);
++		}
++	}
++
++	void __stdcall RenderGeneral()
++	{
++		auto c = MC::GetConfig();
++		bool changed = false;
++		ImGui::TextWrapped("Places the third person camera while vanilla menus are open (Inventory, Tween, Barter, Container, Magic, Gift). It moves the real camera, so True Directional Movement and Skyrim Souls RE keep working.");
++		changed |= ImGui::Checkbox("Enable Menu Camera##en", &c.enabled);
++		changed |= ImGui::Checkbox("Remove vanilla menu zoom##rz", &c.removeZoom);
++		ImGui::TextDisabled("Stops the vanilla camera move when menus open (third person only).\nIf the camera acts strange after closing the Tween menu, turn this off.");
++		changed |= ImGui::Checkbox("Use one setting for all menus##one", &c.oneForAll);
++		ImGui::TextDisabled("On = every menu uses the All Menus page.");
++		if (c.preview >= 0) {
++			ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Preview is ON (%s).", MC::kNames[c.preview]);
++			if (ImGui::Button("Stop preview##sp")) {
++				c.preview = -1;
++				changed = true;
++			}
++		}
++		ImGui::Text("Camera now: %s", MC::ActiveMenuName());
++		ImGui::Separator();
++		ImGui::TextDisabled("Only the third person camera is changed. First person is never touched.");
++		ImGui::TextDisabled("Settings: Data/SKSE/Plugins/MenuCamera.ini");
++		ImGui::TextDisabled("Log: Documents/My Games/Skyrim Special Edition/SKSE/MenuCamera.log");
++		if (ImGui::Button("Save##sv")) {
++			MC::SetConfig(c);
++			MC::SaveSettings();
++			return;
++		}
++		ImGui::SameLine();
++		if (ImGui::Button("Reload settings##rl")) {
++			MC::LoadSettings();
++			return;
++		}
++		if (changed) {
++			Commit(c, true);
++		}
++	}
++
++	void __stdcall RenderAll() { RenderMenuPage(0); }
++	void __stdcall RenderInventory() { RenderMenuPage(1); }
++	void __stdcall RenderTween() { RenderMenuPage(2); }
++	void __stdcall RenderBarter() { RenderMenuPage(3); }
++	void __stdcall RenderContainer() { RenderMenuPage(4); }
++	void __stdcall RenderMagic() { RenderMenuPage(5); }
++	void __stdcall RenderGift() { RenderMenuPage(6); }
++}
++
++namespace MC
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Menu Camera");
++		SKSEMenuFramework::AddSectionItem("General", RenderGeneral);
++		SKSEMenuFramework::AddSectionItem("All Menus", RenderAll);
++		SKSEMenuFramework::AddSectionItem("Inventory", RenderInventory);
++		SKSEMenuFramework::AddSectionItem("Tween", RenderTween);
++		SKSEMenuFramework::AddSectionItem("Barter", RenderBarter);
++		SKSEMenuFramework::AddSectionItem("Container / Loot", RenderContainer);
++		SKSEMenuFramework::AddSectionItem("Magic", RenderMagic);
++		SKSEMenuFramework::AddSectionItem("Gift", RenderGift);
++		logger::info("Menu registered");
++	}
++}
+diff -ruN a/mc/Settings.h b/mc/Settings.h
+--- a/mc/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ b/mc/Settings.h	2026-12-09 15:03:50.785201205 -0500
+@@ -0,0 +1,37 @@
++#pragma once
++
++// Menu Camera - settings shared between the camera hooks and the SKSE Menu Framework page.
++namespace MC
++{
++	// 0 = "All menus" (used when bUseOneForAll is on), then one entry per vanilla menu
++	inline constexpr int kCount = 7;
++	inline constexpr const char* kNames[kCount] = { "All Menus", "Inventory", "Tween", "Barter", "Container", "Magic", "Gift" };
++	inline constexpr const char* kKeys[kCount] = { "All", "Inventory", "Tween", "Barter", "Container", "Magic", "Gift" };
++
++	struct MenuCfg
++	{
++		bool  enabled{ true };
++		float distance{ 0.0f };  // + farther, - closer (game units)
++		float side{ 0.0f };      // + right, - left
++		float height{ 0.0f };    // + up, - down
++		float pitch{ 0.0f };     // degrees, + looks down
++		bool  face{ false };     // orbit the camera to the front of the character
++		float speed{ 6.0f };     // transition speed
++	};
++
++	struct Config
++	{
++		bool    enabled{ true };
++		bool    removeZoom{ true };
++		bool    oneForAll{ false };
++		int     preview{ -1 };  // -1 = off, else menu index shown in gameplay
++		MenuCfg menus[kCount];
++	};
++
++	Config GetConfig();
++	void   SetConfig(const Config& a_cfg);
++	void   SaveSettings();
++	void   LoadSettings();
++	void   RegisterMenu();
++	const char* ActiveMenuName();  // for the menu page (what the hook sees right now)
++}
+diff -ruN a/mc/main.cpp b/mc/main.cpp
+--- a/mc/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/mc/main.cpp	2026-12-09 15:03:50.785212044 -0500
+@@ -0,0 +1,313 @@
++// Menu Camera: lets you place the third person camera while vanilla menus are open.
++// Works on the real third person camera, so True Directional Movement and Skyrim Souls RE keep working.
++#include "Settings.h"
++
++namespace
++{
++	std::mutex  g_lock;
++	MC::Config  g_cfg;
++	std::atomic<int> g_activeMenu{ -1 };
++
++	// current (blended) offsets
++	struct Cur
++	{
++		float distance{ 0 }, side{ 0 }, height{ 0 }, pitch{ 0 }, face{ 0 };
++	} g_cur;
++	float g_appliedYaw{ 0.0f };    // radians added to freeRotation.x
++	float g_appliedPitch{ 0.0f };  // radians added to the player's look pitch
++	float g_lastSpeed{ 6.0f };
++	std::chrono::steady_clock::time_point g_lastTick{};
++	std::chrono::steady_clock::time_point g_lastThird{};
++
++	RE::NiPoint3 g_lastIn{}, g_lastOut{};
++	bool         g_haveLast{ false };
++
++	constexpr float kPi = 3.14159265f;
++	constexpr float kDeg = kPi / 180.0f;
++
++	// menu index -> name, in priority order (first open one wins)
++	struct MenuRef
++	{
++		int              idx;
++		std::string_view name;
++	};
++	constexpr MenuRef kMenuOrder[] = {
++		{ 4, RE::ContainerMenu::MENU_NAME },
++		{ 3, RE::BarterMenu::MENU_NAME },
++		{ 6, RE::GiftMenu::MENU_NAME },
++		{ 1, RE::InventoryMenu::MENU_NAME },
++		{ 5, RE::MagicMenu::MENU_NAME },
++		{ 2, RE::TweenMenu::MENU_NAME },
++	};
++
++	int FindOpenMenu()
++	{
++		auto ui = RE::UI::GetSingleton();
++		if (!ui) {
++			return -1;
++		}
++		for (auto& m : kMenuOrder) {
++			if (ui->IsMenuOpen(m.name)) {
++				return m.idx;
++			}
++		}
++		return -1;
++	}
++
++	float Approach(float a_cur, float a_target, float a_k) { return a_cur + (a_target - a_cur) * a_k; }
++
++	// ---------------- ThirdPersonState::Update ----------------
++	struct ThirdPersonUpdate
++	{
++		static void thunk(RE::ThirdPersonState* a_state, RE::BSTSmartPointer<RE::TESCameraState>& a_next)
++		{
++			const auto now = std::chrono::steady_clock::now();
++			g_lastThird = now;
++			float dt = g_lastTick.time_since_epoch().count() ? std::chrono::duration<float>(now - g_lastTick).count() : 0.0f;
++			g_lastTick = now;
++			dt = std::clamp(dt, 0.0f, 0.1f);
++
++			MC::Config cfg;
++			{
++				std::lock_guard l(g_lock);
++				cfg = g_cfg;
++			}
++
++			// what we want this frame
++			int menu = cfg.enabled ? FindOpenMenu() : -1;
++			if (cfg.enabled && menu < 0 && cfg.preview >= 0 && cfg.preview < MC::kCount) {
++				menu = cfg.preview;
++			}
++			g_activeMenu = menu;
++			Cur target{};
++			if (menu >= 0) {
++				const auto& m = cfg.oneForAll ? cfg.menus[0] : cfg.menus[menu];
++				if (m.enabled) {
++					target = { m.distance, m.side, m.height, m.pitch, m.face ? 1.0f : 0.0f };
++					g_lastSpeed = m.speed;
++				}
++			}
++			const float k = 1.0f - std::exp(-std::max(0.1f, g_lastSpeed) * dt);
++			g_cur.distance = Approach(g_cur.distance, target.distance, k);
++			g_cur.side = Approach(g_cur.side, target.side, k);
++			g_cur.height = Approach(g_cur.height, target.height, k);
++			g_cur.pitch = Approach(g_cur.pitch, target.pitch, k);
++			g_cur.face = Approach(g_cur.face, target.face, k);
++
++			auto player = RE::PlayerCharacter::GetSingleton();
++
++			// real rotation (before the game computes the camera), so movement follows what you see
++			if (a_state && a_state->freeRotationEnabled) {
++				const float want = kPi * g_cur.face;
++				a_state->freeRotation.x += want - g_appliedYaw;
++				g_appliedYaw = want;
++			} else {
++				g_appliedYaw = 0.0f;  // the game re-centred the camera; nothing to undo
++			}
++			if (player) {
++				const float want = g_cur.pitch * kDeg;
++				player->data.angle.x = std::clamp(player->data.angle.x + (want - g_appliedPitch), -1.5f, 1.5f);
++				g_appliedPitch = want;
++			}
++
++			_func(a_state, a_next);
++
++			if (!a_state || !player) {
++				return;
++			}
++			auto& t = a_state->translation;
++			// if the game did not recompute the position this frame, start from the clean one
++			if (g_haveLast && t == g_lastOut) {
++				t = g_lastIn;
++			}
++			const RE::NiPoint3 clean = t;
++			const bool any = std::abs(g_cur.distance) > 0.01f || std::abs(g_cur.side) > 0.01f || std::abs(g_cur.height) > 0.01f;
++			if (any) {
++				const auto ppos = player->GetPosition();
++				RE::NiPoint3 back{ t.x - ppos.x, t.y - ppos.y, 0.0f };
++				if (back.Length() < 1.0f) {
++					back = { 0.0f, -1.0f, 0.0f };
++				}
++				back.Unitize();
++				const RE::NiPoint3 fwd = -back;
++				const RE::NiPoint3 right{ fwd.y, -fwd.x, 0.0f };
++				t += back * g_cur.distance;
++				t += right * g_cur.side;
++				t.z += g_cur.height;
++			}
++			g_lastIn = clean;
++			g_lastOut = t;
++			g_haveLast = true;
++		}
++		static inline REL::Relocation<decltype(thunk)> _func;
++	};
++
++	// ---------------- TweenMenuCameraState::Update (vanilla menu zoom) ----------------
++	struct TweenUpdate
++	{
++		static void thunk(RE::TESCameraState* a_state, RE::BSTSmartPointer<RE::TESCameraState>& a_next)
++		{
++			bool skip = false;
++			{
++				std::lock_guard l(g_lock);
++				skip = g_cfg.enabled && g_cfg.removeZoom;
++			}
++			// only when we came from the third person camera (not first person)
++			const auto now = std::chrono::steady_clock::now();
++			if (skip && a_state && a_state->camera && std::chrono::duration<float>(now - g_lastThird).count() < 1.0f) {
++				auto cam = static_cast<RE::PlayerCamera*>(a_state->camera);
++				auto& third = cam->cameraStates[RE::CameraState::kThirdPerson];
++				if (third) {
++					a_next = third;
++					return;
++				}
++			}
++			_func(a_state, a_next);
++		}
++		static inline REL::Relocation<decltype(thunk)> _func;
++	};
++
++	void InstallHooks()
++	{
++		REL::Relocation<std::uintptr_t> tps{ RE::VTABLE_ThirdPersonState[0] };
++		ThirdPersonUpdate::_func = tps.write_vfunc(0x3, ThirdPersonUpdate::thunk);
++		REL::Relocation<std::uintptr_t> tween{ RE::VTABLE_TweenMenuCameraState[0] };
++		TweenUpdate::_func = tween.write_vfunc(0x3, TweenUpdate::thunk);
++		logger::info("Camera hooks installed");
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) {
++			return;
++		}
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "MenuCamera.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			MC::RegisterMenu();
++		}
++	}
++}
++
++namespace MC
++{
++	Config GetConfig()
++	{
++		std::lock_guard l(g_lock);
++		return g_cfg;
++	}
++
++	void SetConfig(const Config& a_cfg)
++	{
++		std::lock_guard l(g_lock);
++		g_cfg = a_cfg;
++	}
++
++	const char* ActiveMenuName()
++	{
++		const int i = g_activeMenu.load();
++		return (i >= 0 && i < kCount) ? kNames[i] : "none";
++	}
++
++	constexpr auto kIni = "Data/SKSE/Plugins/MenuCamera.ini";
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIni);
++		if (!f) {
++			SaveSettings();
++			return;
++		}
++		Config c;
++		int    sec = -1;  // -1 = General
++		std::string line;
++		auto trim = [](std::string s) {
++			s.erase(0, s.find_first_not_of(" \t"));
++			s.erase(s.find_last_not_of(" \t\r") + 1);
++			return s;
++		};
++		while (std::getline(f, line)) {
++			line = trim(line);
++			if (line.empty() || line[0] == ';') {
++				continue;
++			}
++			if (line[0] == '[') {
++				const auto name = line.substr(1, line.find(']') - 1);
++				sec = -1;
++				for (int i = 0; i < kCount; ++i) {
++					if (name == kKeys[i]) {
++						sec = i;
++					}
++				}
++				continue;
++			}
++			const auto eq = line.find('=');
++			if (eq == std::string::npos) {
++				continue;
++			}
++			const std::string k = trim(line.substr(0, eq));
++			const std::string v = trim(line.substr(eq + 1));
++			const float       x = static_cast<float>(std::atof(v.c_str()));
++			const bool        b = std::atoi(v.c_str()) != 0;
++			if (sec < 0) {
++				if (k == "bEnabled") c.enabled = b;
++				else if (k == "bRemoveVanillaZoom") c.removeZoom = b;
++				else if (k == "bUseOneForAll") c.oneForAll = b;
++			} else {
++				auto& m = c.menus[sec];
++				if (k == "bEnabled") m.enabled = b;
++				else if (k == "fDistance") m.distance = std::clamp(x, -400.0f, 400.0f);
++				else if (k == "fSide") m.side = std::clamp(x, -200.0f, 200.0f);
++				else if (k == "fHeight") m.height = std::clamp(x, -200.0f, 200.0f);
++				else if (k == "fPitch") m.pitch = std::clamp(x, -45.0f, 45.0f);
++				else if (k == "bFaceCharacter") m.face = b;
++				else if (k == "fSpeed") m.speed = std::clamp(x, 0.5f, 30.0f);
++			}
++		}
++		SetConfig(c);
++	}
++
++	void SaveSettings()
++	{
++		const Config c = GetConfig();
++		std::ofstream f(kIni, std::ios::trunc);
++		if (!f) {
++			return;
++		}
++		f << "[General]\n"
++		  << "bEnabled = " << int(c.enabled) << "\n"
++		  << "bRemoveVanillaZoom = " << int(c.removeZoom) << "\n"
++		  << "bUseOneForAll = " << int(c.oneForAll) << "\n";
++		for (int i = 0; i < kCount; ++i) {
++			const auto& m = c.menus[i];
++			f << "\n[" << kKeys[i] << "]\n"
++			  << "bEnabled = " << int(m.enabled) << "\n"
++			  << "fDistance = " << m.distance << "\n"
++			  << "fSide = " << m.side << "\n"
++			  << "fHeight = " << m.height << "\n"
++			  << "fPitch = " << m.pitch << "\n"
++			  << "bFaceCharacter = " << int(m.face) << "\n"
++			  << "fSpeed = " << m.speed << "\n";
++		}
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	logger::info("Menu Camera loaded");
++	MC::LoadSettings();
++	InstallHooks();
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	return true;
++}
+diff -ruN a/xmake.lua b/xmake.lua
+--- a/xmake.lua	2026-12-09 15:03:50.780929920 -0500
++++ b/xmake.lua	2026-12-09 15:03:50.785212044 -0500
+@@ -85,3 +85,18 @@
+     add_headerfiles("dp/**.h")
+     add_includedirs("dp", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Menu Camera (camera position in vanilla menus)
++target("MenuCamera")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "MenuCamera",
++        author = "CorpseFarts",
++        description = "Place the third person camera in vanilla menus"
++    })
++
++    add_files("mc/**.cpp")
++    add_headerfiles("mc/**.h")
++    add_includedirs("mc", "src")
++    set_pcxxheader("src/pch.h")
