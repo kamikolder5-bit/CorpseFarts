@@ -1,0 +1,271 @@
+diff -ruN a/dp/Menu.cpp b/dp/Menu.cpp
+--- a/dp/Menu.cpp	2026-12-09 01:48:10.558165493 -0500
++++ b/dp/Menu.cpp	2026-12-09 01:48:10.560481170 -0500
+@@ -50,6 +50,15 @@
+ 		Check(DP::includeWitches, "Witches and hags born in a coven place join it too##wit");
+ 		ImGui::TextDisabled("Extra enemy factions can be added in DarkPacts.ini ([Factions] Extra = Plugin.esp|hexid).");
+ 
++		ImGui::SeparatorText("Blessings");
++		bool bl = DP::blessings.load();
++		if (ImGui::Checkbox("Each coven grants its blessing (passive ability)##bless", &bl)) {
++			DP::blessings = bl;
++			DP::SaveSettings();
++			DP::RefreshBlessings();
++		}
++		ImGui::TextDisabled("Apprentice 50%, Coven Sister 100%, Hagraven-Blessed 150% of the blessing.");
++
+ 		ImGui::SeparatorText("SkyrimNet");
+ 		if (!DP::SkyrimNetFound()) {
+ 			ImGui::TextDisabled("SkyrimNet not detected: the covens still work, but nobody talks about it.");
+@@ -91,6 +100,12 @@
+ 			ImGui::Text("Status: Outsider");
+ 		}
+ 		ImGui::Text("Members met this session: %d", st.knownMembers);
++		{
++			const auto& b = DP::kBlessings[i];
++			char        eff[128];
++			std::snprintf(eff, sizeof(eff), b.effect, b.base * DP::kRankScale[st.rank]);
++			ImGui::TextWrapped("Blessing: %s - %s%s", b.name, eff, st.member ? (DP::blessings ? "" : " (blessings off)") : " (when you join)");
++		}
+ 
+ 		if (!st.member) {
+ 			if (ImGui::Button(("Join the coven##join" + id).c_str())) {
+diff -ruN a/dp/Settings.h b/dp/Settings.h
+--- a/dp/Settings.h	2026-12-09 01:48:10.555704227 -0500
++++ b/dp/Settings.h	2026-12-09 01:48:10.560443023 -0500
+@@ -11,6 +11,7 @@
+ 	inline std::atomic<int>  betrayalMode{ 0 };        // 0 warning first, 1 instant expulsion, 2 off
+ 	inline std::atomic<bool> lawbringerFightsFree{ true };  // fighting at Lawbringer places (Cradle Stone, Blind Cliff) is never betrayal
+ 	inline std::atomic<bool> includeWitches{ true };   // witches/hags (Warlock faction) born in a coven place join the coven
++	inline std::atomic<bool> blessings{ true };        // each coven grants a passive ability (scales with rank)
+ 
+ 	inline constexpr int kCovenCount = 5;
+ 	inline constexpr int kRankCount = 3;
+@@ -29,6 +30,21 @@
+ 		{ "BlindCliff", "Blind Cliff Coven", "Blind Cliff Cave (Melka's tower)" },
+ 		{ "OrphanRock", "Orphan Rock Coven", "Orphan Rock (northeast of Helgen)" },
+ 	};
++	struct BlessingInfo
++	{
++		const char* name;
++		const char* effect;  // %s = magnitude for the current rank
++		float       base;    // Coven Sister value; Apprentice x0.5, Hagraven-Blessed x1.5
++	};
++	inline constexpr BlessingInfo kBlessings[kCovenCount] = {
++		{ "Briarheart's Black Gale", "Destruction spells are %.1f%% stronger", 25.0f },
++		{ "Whispers of the Unburied", "Conjuration spells cost %.1f%% less", 25.0f },
++		{ "Feathers Under the Skin", "Alteration spells cost %.1f%% less", 25.0f },
++		{ "Melka's Bitter Cauldron", "Potions you mix are %.1f%% stronger", 15.0f },
++		{ "Crone's Stolen Breath", "Magicka regenerates %.1f%% faster", 25.0f },
++	};
++	inline constexpr float kRankScale[kRankCount] = { 0.5f, 1.0f, 1.5f };
++
+ 	inline std::atomic<bool> covenEnabled[kCovenCount]{ true, true, true, true, true };
+ 
+ 	// ---------------- read-only status for the menu ----------------
+@@ -62,6 +78,7 @@
+ 	void Join(int a_coven);
+ 	void Leave(int a_coven, bool a_expelled);
+ 	void SetRank(int a_coven, int a_rank);
++	void RefreshBlessings();
+ 	void HandOverToMadanach(int a_coven, int a_place);
+ 	bool CanHandOver(int a_coven, int a_place, std::string& a_why);
+ 
+diff -ruN a/dp/main.cpp b/dp/main.cpp
+--- a/dp/main.cpp	2026-12-09 01:48:10.556927896 -0500
++++ b/dp/main.cpp	2026-12-09 01:48:10.560458890 -0500
+@@ -47,6 +47,7 @@
+ 	struct CovenRt
+ 	{
+ 		RE::TESFaction*                faction = nullptr;
++		RE::SpellItem*                 blessing[DP::kRankCount]{};  // ability per rank (DarkPacts.esp 0x820 + coven*3 + rank)
+ 		std::vector<RE::BGSLocation*>  places;
+ 		std::unordered_set<RE::FormID> assigned;  // members we added this session (for the menu count)
+ 	};
+@@ -355,6 +356,30 @@
+ 		}
+ 	}
+ 
++	// ---------------- blessings ----------------
++	void ApplyBlessing(int i)
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!player) {
++			return;
++		}
++		const auto& st = g_state[i];
++		const int   rank = std::clamp(st.rank, 0, DP::kRankCount - 1);
++		for (int r = 0; r < DP::kRankCount; ++r) {
++			auto sp = g_rt[i].blessing[r];
++			if (!sp) {
++				continue;
++			}
++			const bool want = st.member && DP::blessings && r == rank;
++			if (want && !player->HasSpell(sp)) {
++				player->AddSpell(sp);
++				logger::info("{}: blessing '{}' granted", DP::kCovens[i].name, sp->GetName());
++			} else if (!want && player->HasSpell(sp)) {
++				player->RemoveSpell(sp);
++			}
++		}
++	}
++
+ 	// ---------------- player membership (game thread) ----------------
+ 	void DoJoin(int i)
+ 	{
+@@ -382,6 +407,7 @@
+ 			}
+ 		}
+ 		ApplyRadiant(i, true);
++		ApplyBlessing(i);
+ 		logger::info("Player joined the {} as {}", DP::kCovens[i].name, DP::kRanks[st.rank]);
+ 		RE::DebugNotification(std::format("You are now part of the {} ({}).", DP::kCovens[i].name, DP::kRanks[st.rank]).c_str());
+ 		const auto pname = std::string(player->GetDisplayFullName());
+@@ -402,6 +428,7 @@
+ 		g_state[i].warnings = 0;
+ 		player->RemoveFromFaction(g_rt[i].faction);
+ 		ApplyRadiant(i, false);
++		ApplyBlessing(i);
+ 		const auto pname = std::string(player->GetDisplayFullName());
+ 		logger::info("Player {} the {}", a_expelled ? "was expelled from" : "left", DP::kCovens[i].name);
+ 		RE::DebugNotification(a_expelled ? std::format("The {} has cast you out.", DP::kCovens[i].name).c_str() : std::format("You left the {}.", DP::kCovens[i].name).c_str());
+@@ -425,6 +452,7 @@
+ 			return;
+ 		}
+ 		player->AddToFaction(g_rt[i].faction, static_cast<std::int8_t>(a_rank));  // AddToFaction updates the rank
++		ApplyBlessing(i);
+ 		const auto pname = std::string(player->GetDisplayFullName());
+ 		RE::DebugNotification(std::format("{}: you are now {}.", DP::kCovens[i].name, DP::kRanks[a_rank]).c_str());
+ 		SkyrimNetEvent("dark_pact_rank", std::format("{} is now {} of the {}{}.", pname, DP::kRanks[a_rank], DP::kCovens[i].name, up ? ", honored by the coven" : ""), player, nullptr);
+@@ -668,6 +696,10 @@
+ 
+ 		for (int i = 0; i < DP::kCovenCount; ++i) {
+ 			g_rt[i].faction = g_pluginFound ? dh->LookupForm<RE::TESFaction>(kDefs[i].factionLocalId, kPluginFile) : nullptr;
++			for (int r = 0; r < DP::kRankCount; ++r) {
++				g_rt[i].blessing[r] = g_pluginFound ? dh->LookupForm<RE::SpellItem>(0x820 + i * 3 + r, kPluginFile) : nullptr;
++			}
++			logger::info("{}: blessing spells {}", DP::kCovens[i].name, g_rt[i].blessing[0] && g_rt[i].blessing[2] ? "found" : "NOT FOUND");
+ 			g_rt[i].places.clear();
+ 			for (auto& p : kDefs[i].places) {
+ 				auto l = FindLocation(p);
+@@ -743,6 +775,7 @@
+ 					} else if (player->IsInFaction(g_rt[i].faction)) {
+ 						player->RemoveFromFaction(g_rt[i].faction);
+ 					}
++					ApplyBlessing(i);
+ 				}
+ 			});
+ 		}
+@@ -840,6 +873,14 @@
+ 		return true;
+ 	}
+ 
++	void RefreshBlessings()
++	{
++		Queue([]() {
++			for (int i = 0; i < kCovenCount; ++i) {
++				ApplyBlessing(i);
++			}
++		});
++	}
+ 	void Join(int i) { Queue([i]() { DoJoin(i); }); }
+ 	void Leave(int i, bool a_expelled) { Queue([i, a_expelled]() { DoLeave(i, a_expelled); }); }
+ 	void SetRank(int i, int a_rank) { Queue([i, a_rank]() { DoSetRank(i, a_rank); }); }
+@@ -876,6 +917,7 @@
+ 			else if (k == "iBetrayalMode") betrayalMode = std::clamp(n, 0, 2);
+ 			else if (k == "bLawbringerFightsFree") lawbringerFightsFree = n != 0;
+ 			else if (k == "bIncludeWitches") includeWitches = n != 0;
++			else if (k == "bBlessings") blessings = n != 0;
+ 			else if (k == "Extra" && !v.empty()) g_extraFactionText.push_back(v);
+ 			else {
+ 				for (int i = 0; i < kCovenCount; ++i) {
+@@ -900,7 +942,8 @@
+ 		  << "; 0 = warning first, 1 = instant expulsion, 2 = off\n"
+ 		  << "iBetrayalMode = " << betrayalMode.load() << "\n"
+ 		  << "bLawbringerFightsFree = " << int(lawbringerFightsFree.load()) << "\n"
+-		  << "bIncludeWitches = " << int(includeWitches.load()) << "\n\n"
++		  << "bIncludeWitches = " << int(includeWitches.load()) << "\n"
++		  << "bBlessings = " << int(blessings.load()) << "\n\n"
+ 		  << "[Covens]\n";
+ 		for (int i = 0; i < kCovenCount; ++i) {
+ 			f << "b" << kCovens[i].key << " = " << int(covenEnabled[i].load()) << "\n";
+diff -ruN a/dp/make_esp.py b/dp/make_esp.py
+--- a/dp/make_esp.py	2026-12-09 01:48:10.559374725 -0500
++++ b/dp/make_esp.py	2026-12-09 01:48:10.560574623 -0500
+@@ -7,7 +7,7 @@
+     body = b''.join(recs)
+     return b'GRUP' + struct.pack('<I', 24 + len(body)) + label.encode() + struct.pack('<iHHHH', 0, 0, 0, 0, 0) + body
+ 
+-COVENS = [  # (formid, editorid, name)
++COVENS = [  # (faction id, editor id, name)
+     (0x800, 'DP_CovenBleakwind',  'Bleakwind Coven'),
+     (0x801, 'DP_CovenLostValley', 'Lost Valley Coven'),
+     (0x802, 'DP_CovenRavenscar',  'Ravenscar Coven'),
+@@ -15,16 +15,57 @@
+     (0x804, 'DP_CovenOrphanRock', 'Orphan Rock Coven'),
+ ]
+ RANKS = ['Apprentice', 'Coven Sister', 'Hagraven-Blessed']
+-facts = []
+-for fid, edid, name in COVENS:
++RANK_SCALE = [0.5, 1.0, 1.5]
++# blessing per coven: (actor value index, base magnitude, effect name, description with <mag>)
++BLESS = [
++    (149, 25.0, "Briarheart's Black Gale",   'The coven of Bleakwind breathes its cold hatred into your spells. Destruction spells are <mag>% stronger.'),
++    (109, 25.0, 'Whispers of the Unburied',  'The matriarchs of Lost Valley taught the dead to answer you. Conjuration spells cost <mag>% less to cast.'),
++    (108, 25.0, 'Feathers Under the Skin',   'Ravenscar left something crawling beneath your flesh. Alteration spells cost <mag>% less to cast.'),
++    (106, 15.0, "Melka's Bitter Cauldron",   'Melka shared the secrets of her cauldron, and the price was blood. Potions you mix are <mag>% stronger.'),
++    (156, 25.0, "Crone's Stolen Breath",     'The witches of Orphan Rock feed you breath stolen from the dying. Magicka regenerates <mag>% faster.'),
++]
++MGEF_BASE, SPEL_BASE = 0x810, 0x820
++OWN = 0x01000000   # Skyrim.esm is master 0, so this plugin's own forms use index 01
++
++facts, mgefs, spels = [], [], []
++for i, (fid, edid, name) in enumerate(COVENS):
+     d  = sub('EDID', z(edid)) + sub('FULL', z(name))
+-    d += sub('XNAM', struct.pack('<IiI', fid, 0, 2))      # members are allies of each other
++    d += sub('XNAM', struct.pack('<IiI', OWN | fid, 0, 2))      # members are allies of each other
+     d += sub('DATA', struct.pack('<I', 0x1))               # hidden from PC
+-    for i, r in enumerate(RANKS):
+-        d += sub('RNAM', struct.pack('<I', i)) + sub('MNAM', z(r)) + sub('FNAM', z(r))
+-    facts.append(record('FACT', fid, d))
+-body = group('FACT', facts)
+-hdr  = sub('HEDR', struct.pack('<fII', 1.71, len(facts), 0x800 + len(facts)))
+-hdr += sub('CNAM', z('Dark Pacts')) + sub('SNAM', z('Hagraven coven factions for the Dark Pacts SKSE plugin.'))
+-tes4 = record('TES4', 0, hdr, flags=0x200)   # ESL-flagged, no masters
++    for r, rn in enumerate(RANKS):
++        d += sub('RNAM', struct.pack('<I', r)) + sub('MNAM', z(rn)) + sub('FNAM', z(rn))
++    facts.append(record('FACT', OWN | fid, d))
++
++    av, mag, bname, desc = BLESS[i]
++    mid = MGEF_BASE + i
++    data = struct.pack('<IfIiiHHIfIIIIffffIiIIIIiIIIfIfIIIIIIIff',
++        0x2,      # flags: Recover (value modifier is undone when the ability is removed)
++        0.0, 0, -1, -1, 0, 0, 0, 1.0, 0, 0, 0, 0, 0.0, 2.0, 0.0, 0.0,
++        0,        # archetype: Value Modifier
++        av,       # actor value
++        0, 0,
++        0,        # casting type: constant effect
++        0,        # delivery: self
++        -1, 0, 0, 0, 0.0, 0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0)
++    assert len(data) == 152, len(data)
++    m  = sub('EDID', z('DP_Bless' + edid[len('DP_Coven'):] + 'Effect')) + sub('FULL', z(bname))
++    m += sub('MDOB', struct.pack('<I', 0)) + sub('DATA', data) + sub('DNAM', z(desc))
++    mgefs.append(record('MGEF', OWN | mid, m))
++
++    for r, rn in enumerate(RANKS):
++        sid = SPEL_BASE + i * 3 + r
++        spit = struct.pack('<IIIfIIffI', 0, 0, 4, 0.0, 0, 0, 0.0, 0.0, 0)   # type 4 = ability, constant effect, self
++        s  = sub('EDID', z('DP_Bless' + edid[len('DP_Coven'):] + rn.replace(' ', '').replace('-', '')))
++        s += sub('OBND', b'\0' * 12) + sub('FULL', z(f'{bname} ({rn})')) + sub('MDOB', struct.pack('<I', 0))
++        s += sub('ETYP', struct.pack('<I', 0x13F44))  # EitherHand (harmless for abilities)
++        s += sub('DESC', z(desc)) + sub('SPIT', spit)
++        s += sub('EFID', struct.pack('<I', OWN | mid)) + sub('EFIT', struct.pack('<fII', mag * RANK_SCALE[r], 0, 0))
++        spels.append(record('SPEL', OWN | sid, s))
++
++body = group('FACT', facts) + group('MGEF', mgefs) + group('SPEL', spels)
++n = len(facts) + len(mgefs) + len(spels)
++hdr  = sub('HEDR', struct.pack('<fII', 1.71, n, 0x840))
++hdr += sub('CNAM', z('Dark Pacts')) + sub('SNAM', z('Hagraven coven factions and blessings for the Dark Pacts SKSE plugin.'))
++hdr += sub('MAST', z('Skyrim.esm')) + sub('DATA', struct.pack('<Q', 0))
++tes4 = record('TES4', 0, hdr, flags=0x200)   # ESL-flagged
+ open(sys.argv[1], 'wb').write(tes4 + body)
