@@ -55,6 +55,9 @@ jobs:
           cp build/windows/x64/releasedbg/DarkPacts.pdb darkpacts/SKSE/Plugins/ || true
           python dp/make_esp.py darkpacts/DarkPacts.esp
           ls -la darkpacts darkpacts/SKSE/Plugins
+          mkdir -p menucam/SKSE/Plugins
+          cp build/windows/x64/releasedbg/MenuCamera.dll menucam/SKSE/Plugins/
+          cp build/windows/x64/releasedbg/MenuCamera.pdb menucam/SKSE/Plugins/ || true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -80,3 +83,8 @@ jobs:
         with:
           name: DarkPacts-mod
           path: darkpacts/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MenuCamera-mod
+          path: menucam/
