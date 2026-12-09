@@ -1,0 +1,119 @@
+diff -ruN c/mc/Menu.cpp d/mc/Menu.cpp
+--- c/mc/Menu.cpp	2026-12-09 16:00:33.793191028 -0500
++++ d/mc/Menu.cpp	2026-12-09 16:31:15.182834822 -0500
+@@ -94,6 +94,8 @@
+ 		bool changed = false;
+ 		ImGui::TextWrapped("Places the third person camera while vanilla menus are open (Inventory, Tween, Barter, Container, Magic, Gift). It moves the real camera, so True Directional Movement and Skyrim Souls RE keep working.");
+ 		changed |= ImGui::Checkbox("Enable Menu Camera##en", &c.enabled);
++		changed |= ImGui::Checkbox("Lock FOV and zoom in menus##lf", &c.lockFov);
++		ImGui::TextDisabled("Keeps the same field of view and camera distance you had before opening a menu.\nThis is the main fix for the vanilla menu zoom.");
+ 		changed |= ImGui::Checkbox("Remove vanilla menu zoom##rz", &c.removeZoom);
+ 		ImGui::TextDisabled("Stops the vanilla camera move when menus open (third person only).\nIf the camera acts strange after closing the Tween menu, turn this off.");
+ 		changed |= ImGui::Checkbox("Use one setting for all menus##one", &c.oneForAll);
+diff -ruN c/mc/Settings.h d/mc/Settings.h
+--- c/mc/Settings.h	2026-12-09 16:00:33.793303141 -0500
++++ d/mc/Settings.h	2026-12-09 16:31:15.179375485 -0500
+@@ -23,6 +23,7 @@
+ 	{
+ 		bool    enabled{ true };
+ 		bool    removeZoom{ true };
++		bool    lockFov{ true };  // keep FOV and zoom distance the same while menus are open
+ 		bool    oneForAll{ false };
+ 		int     preview{ -1 };  // -1 = off, else menu index shown in gameplay
+ 		MenuCfg menus[kCount];
+diff -ruN c/mc/main.cpp d/mc/main.cpp
+--- c/mc/main.cpp	2026-12-09 16:01:07.666087818 -0500
++++ d/mc/main.cpp	2026-12-09 16:31:15.182661961 -0500
+@@ -54,6 +54,31 @@
+ 
+ 	float Approach(float a_cur, float a_target, float a_k) { return a_cur + (a_target - a_cur) * a_k; }
+ 
++	// FOV / zoom lock
++	float g_savedFov{ 0.0f };
++	float g_savedZoom{ -1.0f };
++	bool  g_haveSaved{ false };
++
++	// remember the normal FOV while no menu is open; force it back while one is open
++	void FovLock(RE::TESCameraState* a_state, bool a_menuOpen, bool a_lock)
++	{
++		auto cam = RE::PlayerCamera::GetSingleton();
++		if (!cam) {
++			return;
++		}
++		if (!a_menuOpen) {
++			// only record from the normal third person camera
++			if (a_state && a_state->id == RE::CameraState::kThirdPerson) {
++				g_savedFov = cam->worldFOV;
++				g_haveSaved = g_savedFov > 1.0f;
++			}
++			return;
++		}
++		if (a_lock && g_haveSaved && std::abs(cam->worldFOV - g_savedFov) > 0.001f) {
++			cam->worldFOV = g_savedFov;
++		}
++	}
++
+ 	RE::NiPoint3 g_lastApplied{};
+ 	RE::NiPoint3 g_lastBase{};
+ 	bool         g_haveApplied{ false };
+@@ -101,7 +126,8 @@
+ 			}
+ 
+ 			// what we want this frame
+-			int menu = cfg.enabled ? FindOpenMenu() : -1;
++			const int realMenu = cfg.enabled ? FindOpenMenu() : -1;
++			int       menu = realMenu;
+ 			if (cfg.enabled && menu < 0 && cfg.preview >= 0 && cfg.preview < MC::kCount) {
+ 				menu = cfg.preview;
+ 			}
+@@ -141,8 +167,21 @@
+ 				g_appliedPitch = want;
+ 			}
+ 
++			// zoom distance: remember it outside menus, keep it inside menus
++			const bool lock = cfg.enabled && cfg.lockFov;
++			if (a_state) {
++				if (realMenu < 0) {
++					g_savedZoom = a_state->targetZoomOffset;
++				} else if (lock && g_savedZoom >= 0.0f) {
++					a_state->targetZoomOffset = g_savedZoom;
++					a_state->currentZoomOffset = g_savedZoom;
++				}
++			}
++
+ 			_func(a_state, a_next);
+ 
++			FovLock(a_state, realMenu >= 0, lock);
++
+ 			// the game already placed the camera node during Update: move it (and the stored position)
+ 			const bool hadApplied = g_haveApplied;
+ 			g_haveApplied = false;
+@@ -207,6 +246,12 @@
+ 				}
+ 			}
+ 			_func(a_state, a_next);
++			bool lock = false;
++			{
++				std::lock_guard l(g_lock);
++				lock = g_cfg.enabled && g_cfg.lockFov;
++			}
++			FovLock(a_state, true, lock);
+ 		}
+ 		static inline REL::Relocation<decltype(thunk)> _func;
+ 	};
+@@ -306,6 +351,7 @@
+ 			if (sec < 0) {
+ 				if (k == "bEnabled") c.enabled = b;
+ 				else if (k == "bRemoveVanillaZoom") c.removeZoom = b;
++				else if (k == "bLockFovInMenus") c.lockFov = b;
+ 				else if (k == "bUseOneForAll") c.oneForAll = b;
+ 			} else {
+ 				auto& m = c.menus[sec];
+@@ -331,6 +377,7 @@
+ 		f << "[General]\n"
+ 		  << "bEnabled = " << int(c.enabled) << "\n"
+ 		  << "bRemoveVanillaZoom = " << int(c.removeZoom) << "\n"
++		  << "bLockFovInMenus = " << int(c.lockFov) << "\n"
+ 		  << "bUseOneForAll = " << int(c.oneForAll) << "\n";
+ 		for (int i = 0; i < kCount; ++i) {
+ 			const auto& m = c.menus[i];
