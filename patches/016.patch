@@ -1,0 +1,173 @@
+diff -ruN a/fw/Menu.cpp b/fw/Menu.cpp
+--- a/fw/Menu.cpp	2026-12-08 22:22:16.982844081 -0500
++++ b/fw/Menu.cpp	2026-12-08 22:22:16.985523473 -0500
+@@ -169,6 +169,9 @@
+ 		ImGui::SliderInt("Seconds in water##waters", &ui_waterS, 1, 60, "%d s");
+ 		Check(false);
+ 		Check(ImGui::Checkbox("Cleaned by bathing (Dirt and Blood)##dnb", &ui_dnb));
++		if (ImGui::Button("Clean my character now##cleanp")) {
++			FW::CleanPlayerNow();
++		}
+ 
+ 		ImGui::SeparatorText("Routine (every X game hours)");
+ 		Check(ImGui::Checkbox("Normal pee##tpee", &ui_tPee));
+diff -ruN a/fw/Settings.h b/fw/Settings.h
+--- a/fw/Settings.h	2026-12-08 22:22:16.984227834 -0500
++++ b/fw/Settings.h	2026-12-08 22:22:16.985536718 -0500
+@@ -67,6 +67,7 @@
+ 	inline constexpr int   kListTargets = 0;
+ 	inline constexpr int   kListNoStain = 1;
+ 	std::vector<ListedNpc> GetNpcList(int a_list);
++	void                   CleanPlayerNow();  // removes the stain from the player right away
+ 	std::string            AddTargetNpc(int a_list);  // crosshair or console-selected NPC; returns a status message
+ 	void                   RemoveNpc(int a_list, std::size_t a_index);
+ 
+diff -ruN a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 22:22:16.981451071 -0500
++++ b/fw/main.cpp	2026-12-08 22:22:16.985484829 -0500
+@@ -322,6 +322,8 @@
+ 		}
+ 	}
+ 
++	void ClearOverlay(RE::Actor* a, std::int32_t slot);
++
+ 	// Quita la mancha (hilo principal)
+ 	void RemoveSoil(RE::Actor* a, const char* a_why)
+ 	{
+@@ -339,6 +341,17 @@
+ 			g_soiled.erase(it);
+ 			g_inWaterSince.erase(a->GetFormID());
+ 		}
++		ClearOverlay(a, slot);
++		logger::info("{} is clean again ({})", a->GetDisplayFullName(), a_why);
++		if (a->Is3DLoaded() && std::string_view(a_why) != "timer") {
++			TellSkyrimNet(a, std::format("{} washed off the filth and is clean again.", a->GetDisplayFullName()));
++		}
++		SendFWEvent(a, "clean");
++	}
++
++	// Clears our overlay slot on the actor (main thread), tracked or not
++	void ClearOverlay(RE::Actor* a, std::int32_t slot)
++	{
+ 		const bool        female = IsFemale(a);
+ 		const std::string node = std::format("Body [Ovl{}]", slot - 1);
+ 		auto*             obj = static_cast<RE::TESObjectREFR*>(a);
+@@ -350,11 +363,67 @@
+ 		for (std::int32_t key : { 9, 7, 0, 1, 8 }) {
+ 			CallNiOverride("RemoveNodeOverride", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(obj), static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(key), static_cast<std::int32_t>(key == 9 ? 0 : -1)));
+ 		}
+-		logger::info("{} is clean again ({})", a->GetDisplayFullName(), a_why);
+-		if (a->Is3DLoaded() && std::string_view(a_why) != "timer") {
+-			TellSkyrimNet(a, std::format("{} washed off the filth and is clean again.", a->GetDisplayFullName()));
++	}
++
++	// Is one of our stain textures currently shown on the actor's overlay slot?
++	bool HasOurStain(RE::Actor* a, std::int32_t slot)
++	{
++		auto root = a ? a->Get3D(false) : nullptr;
++		if (!root) {
++			return false;
++		}
++		auto obj = root->GetObjectByName(RE::BSFixedString(std::format("Body [Ovl{}]", slot - 1).c_str()));
++		auto geom = obj ? netimmerse_cast<RE::BSGeometry*>(obj) : nullptr;
++		if (!geom) {
++			return false;
++		}
++		auto prop = geom->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
++		auto sp = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
++		if (!sp || !sp->material) {
++			return false;
++		}
++		auto mat = static_cast<RE::BSLightingShaderMaterialBase*>(sp->material);
++		if (!mat->textureSet) {
++			return false;
++		}
++		const char* path = mat->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse);
++		if (!path) {
++			return false;
++		}
++		std::string lower(path);
++		std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++		return lower.find("corpsefarts") != std::string::npos;
++	}
++
++	// Removes stains that are visible but not tracked (e.g. after loading an older save)
++	void ClearStaleStain(RE::Actor* a)
++	{
++		if (!a || !a->Is3DLoaded()) {
++			return;
++		}
++		{
++			std::scoped_lock l(g_lock);
++			if (g_soiled.contains(a->GetFormID())) {
++				return;
++			}
++		}
++		const std::int32_t slot = FW::soilSlot.load();
++		if (HasOurStain(a, slot)) {
++			ClearOverlay(a, slot);
++			logger::info("{}: leftover stain removed (not in this save)", a->GetDisplayFullName());
++		}
++	}
++
++	void ClearStaleStains()
++	{
++		ClearStaleStain(RE::PlayerCharacter::GetSingleton());
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& h : lists->highActorHandles) {
++				if (auto ap = h.get()) {
++					ClearStaleStain(ap.get());
++				}
++			}
+ 		}
+-		SendFWEvent(a, "clean");
+ 	}
+ 
+ 	bool IsSoiled(RE::Actor* a)
+@@ -841,7 +910,7 @@
+ 				g_dnbSoap = dh->LookupForm<RE::SpellItem>(0x800, kDnBFile);
+ 				g_dnbNpcWash = dh->LookupForm<RE::SpellItem>(0x81C, kDnBFile);
+ 				g_dnbBathing = dh->LookupForm<RE::BGSListForm>(0xDC4, kDnBFile);
+-				for (RE::FormID fx : { 0x803u, 0x813u, 0xDE7u }) {  // Soapy, Clean, SwimmingNPC
++				for (RE::FormID fx : { 0x803u, 0x813u, 0xDE7u, 0x830u, 0x85Fu }) {  // Soapy, Clean, SwimmingNPC, CleaningEffect (player wash), CleaningEffectNPC
+ 					if (auto m = dh->LookupForm<RE::EffectSetting>(fx, kDnBFile)) {
+ 						g_dnbEffects.insert(m->GetFormID());
+ 					}
+@@ -880,6 +949,14 @@
+ 			g_lowHealthDone.clear();
+ 			g_lastWet.clear();
+ 			g_inWaterSince.clear();
++			if (m->type == SKSE::MessagingInterface::kPostLoadGame) {
++				std::thread([]() {
++					for (int i = 0; i < 2; ++i) {  // at 3 s and 10 s, so 3D is loaded
++						std::this_thread::sleep_for(i == 0 ? 3s : 7s);
++						SKSE::GetTaskInterface()->AddTask([]() { ClearStaleStains(); });
++					}
++				}).detach();
++			}
+ 		}
+ 	}
+ 
+@@ -906,6 +983,22 @@
+ 		return g_lists[a_list];
+ 	}
+ 
++	void CleanPlayerNow()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto p = RE::PlayerCharacter::GetSingleton();
++			if (!p) {
++				return;
++			}
++			if (IsSoiled(p)) {
++				RemoveSoil(p, "menu");
++			} else {
++				ClearOverlay(p, FW::soilSlot.load());
++				logger::info("Player stain slot cleared from the menu");
++			}
++		});
++	}
++
+ 	std::string AddTargetNpc(int a_list)
+ 	{
+ 		RE::NiPointer<RE::TESObjectREFR> ref;
