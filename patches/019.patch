@@ -1,0 +1,11 @@
+diff -ruN a/dp/Menu.cpp b/dp/Menu.cpp
+--- a/dp/Menu.cpp	2026-12-09 01:10:23.168503642 -0500
++++ b/dp/Menu.cpp	2026-12-09 01:10:23.169699567 -0500
+@@ -148,7 +148,6 @@
+ 		ImGui::TextDisabled("Log: Documents/My Games/Skyrim Special Edition/SKSE/DarkPacts.log");
+ 	}
+ 
+-	HMODULE menuFramework = nullptr;
+ }
+ 
+ namespace DP
