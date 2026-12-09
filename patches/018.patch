@@ -1,0 +1,71 @@
+diff -ruN a/dp/Menu.cpp b/dp/Menu.cpp
+--- a/dp/Menu.cpp	2026-12-09 00:50:59.301156479 -0500
++++ b/dp/Menu.cpp	2026-12-09 00:50:59.303186817 -0500
+@@ -131,6 +131,7 @@
+ 	void __stdcall RenderLostValley() { RenderCoven(1); }
+ 	void __stdcall RenderRavenscar() { RenderCoven(2); }
+ 	void __stdcall RenderBlindCliff() { RenderCoven(3); }
++	void __stdcall RenderOrphanRock() { RenderCoven(4); }
+ 
+ 	void __stdcall RenderInfo()
+ 	{
+@@ -165,6 +166,7 @@
+ 		SKSEMenuFramework::AddSectionItem("Lost Valley Coven", RenderLostValley);
+ 		SKSEMenuFramework::AddSectionItem("Ravenscar Coven", RenderRavenscar);
+ 		SKSEMenuFramework::AddSectionItem("Blind Cliff Coven", RenderBlindCliff);
++		SKSEMenuFramework::AddSectionItem("Orphan Rock Coven", RenderOrphanRock);
+ 		SKSEMenuFramework::AddSectionItem("Info", RenderInfo);
+ 		logger::info("Menu registered");
+ 	}
+diff -ruN a/dp/Settings.h b/dp/Settings.h
+--- a/dp/Settings.h	2026-12-09 00:50:59.299018982 -0500
++++ b/dp/Settings.h	2026-12-09 00:50:59.303150280 -0500
+@@ -12,7 +12,7 @@
+ 	inline std::atomic<bool> lawbringerFightsFree{ true };  // fighting at Lawbringer places (Cradle Stone, Blind Cliff) is never betrayal
+ 	inline std::atomic<bool> includeWitches{ true };   // witches/hags (Warlock faction) born in a coven place join the coven
+ 
+-	inline constexpr int kCovenCount = 4;
++	inline constexpr int kCovenCount = 5;
+ 	inline constexpr int kRankCount = 3;
+ 	inline constexpr const char* kRanks[kRankCount] = { "Apprentice", "Coven Sister", "Hagraven-Blessed" };
+ 
+@@ -27,8 +27,9 @@
+ 		{ "LostValley", "Lost Valley Coven", "Lost Valley Redoubt + Cradle Stone Tower" },
+ 		{ "Ravenscar", "Ravenscar Coven", "Ravenscar Hollow (northwest of Solitude)" },
+ 		{ "BlindCliff", "Blind Cliff Coven", "Blind Cliff Cave (Melka's tower)" },
++		{ "OrphanRock", "Orphan Rock Coven", "Orphan Rock (northeast of Helgen)" },
+ 	};
+-	inline std::atomic<bool> covenEnabled[kCovenCount]{ true, true, true, true };
++	inline std::atomic<bool> covenEnabled[kCovenCount]{ true, true, true, true, true };
+ 
+ 	// ---------------- read-only status for the menu ----------------
+ 	struct PlaceStatus
+diff -ruN a/dp/main.cpp b/dp/main.cpp
+--- a/dp/main.cpp	2026-12-09 00:50:59.300075859 -0500
++++ b/dp/main.cpp	2026-12-09 00:50:59.303165250 -0500
+@@ -1,5 +1,5 @@
+ // Dark Pacts - join hagraven covens without killing them.
+-// - DarkPacts.esp (ESL) holds one faction per coven (FormIDs 0x800-0x803).
++// - DarkPacts.esp (ESL) holds one faction per coven (FormIDs 0x800-0x804).
+ // - Hagravens, Forsworn and witches whose editor location is a coven place are put in that coven's faction.
+ // - The player joins/leaves from the menu (SkyrimNet conversation join comes in a later version).
+ // - While a member, the coven places are added to the radiant exclusion lists of Lawbringer
+@@ -40,6 +40,7 @@
+ 		{ 0x801, { { "LostValleyRedoubtLocation", "Lost Valley Redoubt", 0 }, { "CradleStoneTowerLocation", "Cradle Stone Tower", 0x000B239F } }, false },
+ 		{ 0x802, { { "RavenscarHollowLocation", "Ravenscar Hollow", 0 } }, false },
+ 		{ 0x803, { { "BlindCliffCaveLocation", "Blind Cliff Cave", 0x00018EED } }, true },
++		{ 0x804, { { "OrphanRockLocation", "Orphan Rock", 0 } }, false },
+ 	};
+ 
+ 	// ---------------- runtime data ----------------
+diff -ruN a/dp/make_esp.py b/dp/make_esp.py
+--- a/dp/make_esp.py	2026-12-09 00:50:59.302133539 -0500
++++ b/dp/make_esp.py	2026-12-09 00:50:59.303197364 -0500
+@@ -12,6 +12,7 @@
+     (0x801, 'DP_CovenLostValley', 'Lost Valley Coven'),
+     (0x802, 'DP_CovenRavenscar',  'Ravenscar Coven'),
+     (0x803, 'DP_CovenBlindCliff', 'Blind Cliff Coven'),
++    (0x804, 'DP_CovenOrphanRock', 'Orphan Rock Coven'),
+ ]
+ RANKS = ['Apprentice', 'Coven Sister', 'Hagraven-Blessed']
+ facts = []
