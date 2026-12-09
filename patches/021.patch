@@ -1,0 +1,636 @@
+diff -ruN a/dp/Menu.cpp b/dp/Menu.cpp
+--- a/dp/Menu.cpp	2026-12-09 02:48:02.108675188 -0500
++++ b/dp/Menu.cpp	2026-12-09 02:48:02.110209039 -0500
+@@ -57,7 +57,45 @@
+ 			DP::SaveSettings();
+ 			DP::RefreshBlessings();
+ 		}
+-		ImGui::TextDisabled("Apprentice 50%, Coven Sister 100%, Hagraven-Blessed 150% of the blessing.");
++		ImGui::TextDisabled("Apprentice 10%, Coven Sister 40%, Hagraven-Blessed 75%.");
++
++		ImGui::SeparatorText("Rank and offerings");
++		Check(DP::autoRank, "Rise in rank by favor and time##auto");
++		int v = DP::daysSister.load();
++		if (ImGui::SliderInt("Days before Coven Sister##ds", &v, 0, 365, "%d days")) {
++			DP::daysSister = v;
++		}
++		if (ImGui::IsItemDeactivatedAfterEdit()) {
++			DP::SaveSettings();
++		}
++		v = DP::daysBlessed.load();
++		if (ImGui::SliderInt("Days before Hagraven-Blessed##db", &v, 0, 720, "%d days")) {
++			DP::daysBlessed = v;
++		}
++		if (ImGui::IsItemDeactivatedAfterEdit()) {
++			DP::SaveSettings();
++		}
++		v = DP::favorSister.load();
++		if (ImGui::SliderInt("Favor for Coven Sister##fs", &v, 0, 100, "%d")) {
++			DP::favorSister = v;
++		}
++		if (ImGui::IsItemDeactivatedAfterEdit()) {
++			DP::SaveSettings();
++		}
++		v = DP::favorBlessed.load();
++		if (ImGui::SliderInt("Favor for Hagraven-Blessed##fb", &v, 0, 200, "%d")) {
++			DP::favorBlessed = v;
++		}
++		if (ImGui::IsItemDeactivatedAfterEdit()) {
++			DP::SaveSettings();
++		}
++		ImGui::TextDisabled("Favor: human heart +%d, daedra heart +%d. Offer them with the Heart Offering power, or give them to a coven member.", DP::kFavorHumanHeart, DP::kFavorDaedraHeart);
++		bool pw = DP::offeringPower.load();
++		if (ImGui::Checkbox("Heart Offering power (lesser power)##pow", &pw)) {
++			DP::offeringPower = pw;
++			DP::SaveSettings();
++			DP::RefreshBlessings();
++		}
+ 
+ 		ImGui::SeparatorText("SkyrimNet");
+ 		if (!DP::SkyrimNetFound()) {
+@@ -103,10 +141,21 @@
+ 		{
+ 			const auto& b = DP::kBlessings[i];
+ 			char        eff[128];
+-			std::snprintf(eff, sizeof(eff), b.effect, b.base * DP::kRankScale[st.rank]);
++			std::snprintf(eff, sizeof(eff), b.effect, DP::kRankMagnitude[st.rank]);
+ 			ImGui::TextWrapped("Blessing: %s - %s%s", b.name, eff, st.member ? (DP::blessings ? "" : " (blessings off)") : " (when you join)");
+ 		}
+ 
++		if (st.member && st.rank < DP::kRankCount - 1) {
++			const int needDays = st.rank == 0 ? DP::daysSister.load() : DP::daysBlessed.load();
++			const int needFavor = st.rank == 0 ? DP::favorSister.load() : DP::favorBlessed.load();
++			ImGui::Text("Next rank (%s): favor %d/%d, days %d/%d", DP::kRanks[st.rank + 1], st.favor, needFavor, static_cast<int>(st.daysMember), needDays);
++		} else if (st.member) {
++			ImGui::Text("Favor: %d  |  Days in the coven: %d", st.favor, static_cast<int>(st.daysMember));
++		}
++		if (st.member && ImGui::Button(("Make an offering (hearts)##off" + id).c_str())) {
++			DP::MakeOffering();
++		}
++
+ 		if (!st.member) {
+ 			if (ImGui::Button(("Join the coven##join" + id).c_str())) {
+ 				DP::Join(i);
+@@ -154,6 +203,8 @@
+ 		ImGui::BulletText("Go to a coven place. Its hagravens, Forsworn and witches become coven members.");
+ 		ImGui::BulletText("Join from this menu. Members stop attacking you; other covens stay hostile.");
+ 		ImGui::BulletText("While you belong, radiant quests (Lawbringer / SRC lists) skip the coven places.");
++		ImGui::BulletText("Offer human and daedra hearts (Heart Offering power) to earn favor. Favor + time raise your rank.");
++		ImGui::BulletText("Your coven places count as cleared while you belong.");
+ 		ImGui::BulletText("Attack a member: a warning. Again (or kill one): you are cast out.");
+ 		ImGui::BulletText("Blind Cliff Coven unlocks after The Affairs of Hagravens, if Melka lives.");
+ 		ImGui::BulletText("Cradle Stone / Blind Cliff: as Coven Sister and Madanach's ally, hand them to Madanach.");
+diff -ruN a/dp/Settings.h b/dp/Settings.h
+--- a/dp/Settings.h	2026-12-09 02:48:02.108768752 -0500
++++ b/dp/Settings.h	2026-12-09 02:48:02.110159223 -0500
+@@ -12,6 +12,14 @@
+ 	inline std::atomic<bool> lawbringerFightsFree{ true };  // fighting at Lawbringer places (Cradle Stone, Blind Cliff) is never betrayal
+ 	inline std::atomic<bool> includeWitches{ true };   // witches/hags (Warlock faction) born in a coven place join the coven
+ 	inline std::atomic<bool> blessings{ true };        // each coven grants a passive ability (scales with rank)
++	inline std::atomic<bool> offeringPower{ true };    // Heart Offering lesser power while you belong to a coven
++	inline std::atomic<bool> autoRank{ true };         // rise in rank by favor + time
++	inline std::atomic<int>  daysSister{ 30 };         // game days as member before Coven Sister
++	inline std::atomic<int>  daysBlessed{ 180 };       // game days as member before Hagraven-Blessed
++	inline std::atomic<int>  favorSister{ 5 };         // favor needed for Coven Sister
++	inline std::atomic<int>  favorBlessed{ 20 };       // favor needed for Hagraven-Blessed
++	inline constexpr int     kFavorHumanHeart = 1;
++	inline constexpr int     kFavorDaedraHeart = 3;
+ 
+ 	inline constexpr int kCovenCount = 5;
+ 	inline constexpr int kRankCount = 3;
+@@ -33,17 +41,16 @@
+ 	struct BlessingInfo
+ 	{
+ 		const char* name;
+-		const char* effect;  // %s = magnitude for the current rank
+-		float       base;    // Coven Sister value; Apprentice x0.5, Hagraven-Blessed x1.5
++		const char* effect;  // %.0f = magnitude for the current rank
+ 	};
+ 	inline constexpr BlessingInfo kBlessings[kCovenCount] = {
+-		{ "Briarheart's Black Gale", "Destruction spells are %.1f%% stronger", 25.0f },
+-		{ "Whispers of the Unburied", "Conjuration spells cost %.1f%% less", 25.0f },
+-		{ "Feathers Under the Skin", "Alteration spells cost %.1f%% less", 25.0f },
+-		{ "Melka's Bitter Cauldron", "Potions you mix are %.1f%% stronger", 15.0f },
+-		{ "Crone's Stolen Breath", "Magicka regenerates %.1f%% faster", 25.0f },
++		{ "Bleakwind Hex", "Destruction spells are %.0f%% stronger" },
++		{ "Bone Pact", "Conjuration spells cost %.0f%% less" },
++		{ "Raven's Mark", "Alteration spells cost %.0f%% less" },
++		{ "Melka's Brew", "Potions you mix are %.0f%% stronger" },
++		{ "Hag's Breath", "Magicka regenerates %.0f%% faster" },
+ 	};
+-	inline constexpr float kRankScale[kRankCount] = { 0.5f, 1.0f, 1.5f };
++	inline constexpr float kRankMagnitude[kRankCount] = { 10.0f, 40.0f, 75.0f };  // blessing strength per rank (%)
+ 
+ 	inline std::atomic<bool> covenEnabled[kCovenCount]{ true, true, true, true, true };
+ 
+@@ -65,6 +72,8 @@
+ 		bool                     locked = false;   // Blind Cliff before The Affairs of Hagravens
+ 		std::string              lockReason;
+ 		int                      knownMembers = 0;  // members assigned so far (this session)
++		int                      favor = 0;
++		float                    daysMember = 0.0f;
+ 		std::vector<PlaceStatus> places;
+ 	};
+ 	CovenStatus GetStatus(int a_coven);
+@@ -79,6 +88,7 @@
+ 	void Leave(int a_coven, bool a_expelled);
+ 	void SetRank(int a_coven, int a_rank);
+ 	void RefreshBlessings();
++	void MakeOffering();
+ 	void HandOverToMadanach(int a_coven, int a_place);
+ 	bool CanHandOver(int a_coven, int a_place, std::string& a_why);
+ 
+diff -ruN a/dp/main.cpp b/dp/main.cpp
+--- a/dp/main.cpp	2026-12-09 02:48:02.108841773 -0500
++++ b/dp/main.cpp	2026-12-09 02:48:02.110184111 -0500
+@@ -59,6 +59,8 @@
+ 		bool        member = false;
+ 		std::int32_t rank = 0;
+ 		std::int32_t warnings = 0;
++		std::int32_t favor = 0;
++		float        joinDay = 0.0f;   // Calendar days passed when the player joined
+ 		std::vector<RE::FormID> addedLB;   // places we put in the Lawbringer list
+ 		std::vector<RE::FormID> addedSRC;  // places we put in the SRC list
+ 	};
+@@ -77,6 +79,9 @@
+ 	RE::BGSListForm* g_listLB = nullptr;    // vf_RadiantExclusion
+ 	RE::BGSListForm* g_listSRC = nullptr;   // SRC_ERSList
+ 	RE::TESQuest*    g_melkaQuest = nullptr;  // dunBlindCliffQST
++	RE::SpellItem*   g_offerPower = nullptr;  // DarkPacts.esp 0x830 Heart Offering
++	RE::TESBoundObject* g_humanHeart = nullptr;   // Skyrim.esm 0x000B18CD
++	RE::TESBoundObject* g_daedraHeart = nullptr;  // Skyrim.esm 0x0003AD5B
+ 	bool             g_pluginFound = false;
+ 	bool             g_skyrimNetFound = false;
+ 
+@@ -222,6 +227,35 @@
+ 		return best;
+ 	}
+ 
++	float DaysPassed()
++	{
++		auto cal = RE::Calendar::GetSingleton();
++		return cal ? cal->GetDaysPassed() : 0.0f;
++	}
++
++	// call a Papyrus member function on a form (Keyword.SendStoryEvent, Location.SetCleared...)
++	bool CallMethod(RE::TESForm* a_form, const char* a_class, const char* a_fn, RE::BSScript::IFunctionArguments* a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a_form) {
++			return false;
++		}
++		auto       policy = vm->GetObjectHandlePolicy();
++		const auto handle = policy->GetHandleForObject(a_form->GetFormType(), a_form);
++		if (handle == policy->EmptyHandle()) {
++			return false;
++		}
++		RE::BSTSmartPointer<RE::BSScript::Object> obj;
++		if (!vm->FindBoundObject(handle, a_class, obj)) {
++			if (!vm->CreateObject(a_class, obj) || !obj) {
++				return false;
++			}
++			vm->BindObject(obj, handle, false);
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		return vm->DispatchMethodCall(obj, a_fn, a_args, cb);
++	}
++
+ 	// ---------------- SkyrimNet ----------------
+ 	void SkyrimNetEvent(const char* a_type, const std::string& a_text, RE::Actor* a_src, RE::Actor* a_target)
+ 	{
+@@ -356,6 +390,9 @@
+ 		}
+ 	}
+ 
++	void MarkCleared(int i);
++	void ApplyOfferingPower();
++
+ 	// ---------------- blessings ----------------
+ 	void ApplyBlessing(int i)
+ 	{
+@@ -395,6 +432,8 @@
+ 		auto& st = g_state[i];
+ 		st.member = true;
+ 		st.warnings = 0;
++		st.favor = 0;
++		st.joinDay = DaysPassed();
+ 		st.rank = std::clamp(st.rank, 0, DP::kRankCount - 1);
+ 		player->AddToFaction(g_rt[i].faction, static_cast<std::int8_t>(st.rank));
+ 		AssignMembers();
+@@ -408,6 +447,8 @@
+ 		}
+ 		ApplyRadiant(i, true);
+ 		ApplyBlessing(i);
++		MarkCleared(i);
++		ApplyOfferingPower();
+ 		logger::info("Player joined the {} as {}", DP::kCovens[i].name, DP::kRanks[st.rank]);
+ 		RE::DebugNotification(std::format("You are now part of the {} ({}).", DP::kCovens[i].name, DP::kRanks[st.rank]).c_str());
+ 		const auto pname = std::string(player->GetDisplayFullName());
+@@ -426,9 +467,12 @@
+ 		}
+ 		g_state[i].member = false;
+ 		g_state[i].warnings = 0;
++		g_state[i].favor = 0;
++		g_state[i].rank = 0;
+ 		player->RemoveFromFaction(g_rt[i].faction);
+ 		ApplyRadiant(i, false);
+ 		ApplyBlessing(i);
++		ApplyOfferingPower();
+ 		const auto pname = std::string(player->GetDisplayFullName());
+ 		logger::info("Player {} the {}", a_expelled ? "was expelled from" : "left", DP::kCovens[i].name);
+ 		RE::DebugNotification(a_expelled ? std::format("The {} has cast you out.", DP::kCovens[i].name).c_str() : std::format("You left the {}.", DP::kCovens[i].name).c_str());
+@@ -461,25 +505,38 @@
+ 
+ 	bool SendStoryEvent(RE::BGSKeyword* a_kw, RE::BGSLocation* a_loc, int a_v1, int a_v2)
+ 	{
+-		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+-		if (!vm || !a_kw) {
+-			return false;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::BGSLocation*>(a_loc), static_cast<RE::TESObjectREFR*>(nullptr), static_cast<RE::TESObjectREFR*>(nullptr), static_cast<std::int32_t>(a_v1), static_cast<std::int32_t>(a_v2));
++		return CallMethod(a_kw, "Keyword", "SendStoryEvent", args);
++	}
++
++	// the coven places count as cleared once you belong (map marker, radiant quests, Lawbringer banners)
++	void MarkCleared(int i)
++	{
++		for (auto loc : g_rt[i].places) {
++			if (loc && !loc->IsCleared()) {
++				const bool ok = CallMethod(loc, "Location", "SetCleared", RE::MakeFunctionArguments(true));
++				logger::info("{} marked as cleared: {}", loc->GetName(), ok ? "yes" : "FAILED");
++			}
+ 		}
+-		auto policy = vm->GetObjectHandlePolicy();
+-		const auto handle = policy->GetHandleForObject(a_kw->GetFormType(), a_kw);
+-		if (handle == policy->EmptyHandle()) {
+-			return false;
++	}
++
++	// Heart Offering power: only while you belong to at least one coven
++	void ApplyOfferingPower()
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!player || !g_offerPower) {
++			return;
+ 		}
+-		RE::BSTSmartPointer<RE::BSScript::Object> obj;
+-		if (!vm->FindBoundObject(handle, "Keyword", obj)) {
+-			if (!vm->CreateObject("Keyword", obj) || !obj) {
+-				return false;
+-			}
+-			vm->BindObject(obj, handle, false);
++		bool any = false;
++		for (auto& st : g_state) {
++			any |= st.member;
++		}
++		const bool want = any && DP::offeringPower;
++		if (want && !player->HasSpell(g_offerPower)) {
++			player->AddSpell(g_offerPower);
++		} else if (!want && player->HasSpell(g_offerPower)) {
++			player->RemoveSpell(g_offerPower);
+ 		}
+-		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
+-		auto args = RE::MakeFunctionArguments(static_cast<RE::BGSLocation*>(a_loc), static_cast<RE::TESObjectREFR*>(nullptr), static_cast<RE::TESObjectREFR*>(nullptr), static_cast<std::int32_t>(a_v1), static_cast<std::int32_t>(a_v2));
+-		return vm->DispatchMethodCall(obj, "SendStoryEvent", args, cb);
+ 	}
+ 
+ 	void DoHandOver(int i, int a_place)
+@@ -503,6 +560,129 @@
+ 		SendModEvent("handover", i);
+ 	}
+ 
++	// ---------------- favor, offerings and rank ----------------
++	void CheckPromotion(int i)
++	{
++		auto& st = g_state[i];
++		if (!DP::autoRank || !st.member || st.rank >= DP::kRankCount - 1) {
++			return;
++		}
++		const float days = DaysPassed() - st.joinDay;
++		const bool  toSister = st.rank == 0 && days >= DP::daysSister && st.favor >= DP::favorSister;
++		const bool  toBlessed = st.rank == 1 && days >= DP::daysBlessed && st.favor >= DP::favorBlessed;
++		if (!toSister && !toBlessed) {
++			return;
++		}
++		DoSetRank(i, st.rank + 1);
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (auto m = NearestMember(i)) {
++			SkyrimNetNarrate(std::format("The {} honors {} for long loyalty and many hearts offered: {} is now {} of the coven. {} announces it.", DP::kCovens[i].name, player->GetDisplayFullName(), player->GetDisplayFullName(), DP::kRanks[st.rank], m->GetDisplayFullName()), m);
++		}
++	}
++
++	void AddFavor(int i, int a_favor, int a_human, int a_daedra, RE::Actor* a_receiver)
++	{
++		if (a_favor <= 0) {
++			return;
++		}
++		auto& st = g_state[i];
++		st.favor += a_favor;
++		auto       player = RE::PlayerCharacter::GetSingleton();
++		const auto pname = std::string(player->GetDisplayFullName());
++		std::string what;
++		if (a_human > 0) {
++			what = std::format("{} human heart{}", a_human, a_human > 1 ? "s" : "");
++		}
++		if (a_daedra > 0) {
++			what += std::format("{}{} daedra heart{}", what.empty() ? "" : " and ", a_daedra, a_daedra > 1 ? "s" : "");
++		}
++		logger::info("{}: offering of {} (+{} favor, total {})", DP::kCovens[i].name, what, a_favor, st.favor);
++		RE::DebugNotification(std::format("The {} accepts your offering. Favor: {}", DP::kCovens[i].name, st.favor).c_str());
++		SkyrimNetEvent("dark_pact_offering", std::format("{} offered {} to the {}.", pname, what, DP::kCovens[i].name), player, a_receiver);
++		if (a_receiver) {
++			SkyrimNetNarrate(std::format("{} offers {} to {} of the {}. {} receives the offering.", pname, what, a_receiver->GetDisplayFullName(), DP::kCovens[i].name, a_receiver->GetDisplayFullName()), a_receiver);
++		}
++		CheckPromotion(i);
++	}
++
++	// coven of the nearest member the player belongs to (-1 if none close)
++	int NearestOwnCoven(RE::Actor*& a_member)
++	{
++		int   best = -1;
++		float bestD = 1500.0f;
++		auto  player = RE::PlayerCharacter::GetSingleton();
++		for (int i = 0; i < DP::kCovenCount; ++i) {
++			if (!g_state[i].member) {
++				continue;
++			}
++			if (auto m = NearestMember(i, bestD)) {
++				const float d = m->GetPosition().GetDistance(player->GetPosition());
++				if (d < bestD) {
++					bestD = d;
++					best = i;
++					a_member = m;
++				}
++			}
++		}
++		return best;
++	}
++
++	void DoOffering()
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!player) {
++			return;
++		}
++		RE::Actor* member = nullptr;
++		const int  i = NearestOwnCoven(member);
++		if (i < 0) {
++			RE::DebugNotification("No member of your covens is near enough to receive an offering.");
++			return;
++		}
++		int human = 0, daedra = 0;
++		for (auto& [obj, data] : player->GetInventory()) {
++			if (obj == g_humanHeart) {
++				human = data.first;
++			} else if (obj == g_daedraHeart) {
++				daedra = data.first;
++			}
++		}
++		if (human <= 0 && daedra <= 0) {
++			RE::DebugNotification("You carry no human or daedra hearts to offer.");
++			return;
++		}
++		if (human > 0) {
++			player->RemoveItem(g_humanHeart, human, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
++		}
++		if (daedra > 0) {
++			player->RemoveItem(g_daedraHeart, daedra, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
++		}
++		AddFavor(i, human * DP::kFavorHumanHeart + daedra * DP::kFavorDaedraHeart, human, daedra, member);
++	}
++
++	// hearts handed to a coven member any other way (SkyrimNet / SeverActions give, trade...)
++	void OnGiven(RE::FormID a_to, RE::FormID a_item, int a_count)
++	{
++		if (a_count <= 0 || !a_to) {
++			return;
++		}
++		const bool human = g_humanHeart && a_item == g_humanHeart->GetFormID();
++		const bool daedra = g_daedraHeart && a_item == g_daedraHeart->GetFormID();
++		if (!human && !daedra) {
++			return;
++		}
++		auto a = RE::TESForm::LookupByID<RE::Actor>(a_to);
++		if (!a || a->IsPlayerRef()) {
++			return;
++		}
++		for (int i = 0; i < DP::kCovenCount; ++i) {
++			if (g_state[i].member && g_rt[i].faction && a->IsInFaction(g_rt[i].faction)) {
++				AddFavor(i, a_count * (human ? DP::kFavorHumanHeart : DP::kFavorDaedraHeart), human ? a_count : 0, daedra ? a_count : 0, a);
++				return;
++			}
++		}
++	}
++
+ 	// ---------------- betrayal ----------------
+ 	void OnPlayerHits(RE::Actor* a_target, bool a_killed)
+ 	{
+@@ -539,7 +719,7 @@
+ 		}
+ 	}
+ 
+-	class Sinks : public RE::BSTEventSink<RE::TESHitEvent>, public RE::BSTEventSink<RE::TESDeathEvent>
++	class Sinks : public RE::BSTEventSink<RE::TESHitEvent>, public RE::BSTEventSink<RE::TESDeathEvent>, public RE::BSTEventSink<RE::TESSpellCastEvent>, public RE::BSTEventSink<RE::TESContainerChangedEvent>
+ 	{
+ 	public:
+ 		static Sinks* Get()
+@@ -556,6 +736,23 @@
+ 			}
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESSpellCastEvent* e, RE::BSTEventSource<RE::TESSpellCastEvent>*) override
++		{
++			if (e && g_offerPower && e->spell == g_offerPower->GetFormID() && e->object && e->object->IsPlayerRef()) {
++				SKSE::GetTaskInterface()->AddTask([]() { DoOffering(); });
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* e, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
++		{
++			if (e && e->oldContainer == 0x14 && e->newContainer != 0) {
++				const auto to = e->newContainer;
++				const auto item = e->baseObj;
++				const auto n = e->itemCount;
++				SKSE::GetTaskInterface()->AddTask([to, item, n]() { OnGiven(to, item, n); });
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
+ 		RE::BSEventNotifyControl ProcessEvent(const RE::TESDeathEvent* e, RE::BSTEventSource<RE::TESDeathEvent>*) override
+ 		{
+ 			if (e && e->dead && e->actorKiller && e->actorKiller->IsPlayerRef() && e->actorDying) {
+@@ -573,7 +770,15 @@
+ 		std::thread([]() {
+ 			for (;;) {
+ 				std::this_thread::sleep_for(2s);
+-				SKSE::GetTaskInterface()->AddTask([]() { AssignMembers(); });
++				SKSE::GetTaskInterface()->AddTask([]() {
++					AssignMembers();
++					static int tick = 0;
++					if (++tick % 15 == 0) {
++						for (int i = 0; i < DP::kCovenCount; ++i) {
++							CheckPromotion(i);
++						}
++					}
++				});
+ 			}
+ 		}).detach();
+ 	}
+@@ -606,7 +811,7 @@
+ 
+ 	void OnSave(SKSE::SerializationInterface* a)
+ 	{
+-		if (!a->OpenRecord(kSerData, 1)) {
++		if (!a->OpenRecord(kSerData, 2)) {
+ 			return;
+ 		}
+ 		const std::uint32_t n = DP::kCovenCount;
+@@ -616,6 +821,8 @@
+ 			a->WriteRecordData(m);
+ 			a->WriteRecordData(st.rank);
+ 			a->WriteRecordData(st.warnings);
++			a->WriteRecordData(st.favor);
++			a->WriteRecordData(st.joinDay);
+ 			WriteIds(a, st.addedLB);
+ 			WriteIds(a, st.addedSRC);
+ 		}
+@@ -648,6 +855,10 @@
+ 				a->ReadRecordData(m);
+ 				a->ReadRecordData(st.rank);
+ 				a->ReadRecordData(st.warnings);
++				if (version >= 2) {
++					a->ReadRecordData(st.favor);
++					a->ReadRecordData(st.joinDay);
++				}
+ 				ReadIds(a, st.addedLB);
+ 				ReadIds(a, st.addedSRC);
+ 				st.member = m != 0;
+@@ -732,6 +943,10 @@
+ 			}
+ 		}
+ 		logger::info("The Affairs of Hagravens quest: {}", g_melkaQuest ? "found" : "not found");
++		g_offerPower = g_pluginFound ? dh->LookupForm<RE::SpellItem>(0x830, kPluginFile) : nullptr;
++		g_humanHeart = RE::TESForm::LookupByID<RE::TESBoundObject>(0x000B18CD);
++		g_daedraHeart = RE::TESForm::LookupByID<RE::TESBoundObject>(0x0003AD5B);
++		logger::info("Heart Offering power: {} | hearts: human {} daedra {}", g_offerPower != nullptr, g_humanHeart != nullptr, g_daedraHeart != nullptr);
+ 
+ 		g_extraFactions.clear();
+ 		for (auto& s : g_extraFactionText) {
+@@ -759,6 +974,8 @@
+ 			if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
+ 				holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
+ 				holder->AddEventSink<RE::TESDeathEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
+ 			}
+ 			StartTimer();
+ 			DP::RegisterMenu();
+@@ -777,6 +994,7 @@
+ 					}
+ 					ApplyBlessing(i);
+ 				}
++				ApplyOfferingPower();
+ 			});
+ 		}
+ 	}
+@@ -810,6 +1028,8 @@
+ 		s.member = g_state[i].member;
+ 		s.rank = std::clamp(g_state[i].rank, 0, kRankCount - 1);
+ 		s.warnings = g_state[i].warnings;
++		s.favor = g_state[i].favor;
++		s.daysMember = g_state[i].member ? std::max(0.0f, DaysPassed() - g_state[i].joinDay) : 0.0f;
+ 		s.locked = CovenLocked(i, &s.lockReason);
+ 		{
+ 			std::scoped_lock l(g_lock);
+@@ -879,8 +1099,10 @@
+ 			for (int i = 0; i < kCovenCount; ++i) {
+ 				ApplyBlessing(i);
+ 			}
++			ApplyOfferingPower();
+ 		});
+ 	}
++	void MakeOffering() { Queue([]() { DoOffering(); }); }
+ 	void Join(int i) { Queue([i]() { DoJoin(i); }); }
+ 	void Leave(int i, bool a_expelled) { Queue([i, a_expelled]() { DoLeave(i, a_expelled); }); }
+ 	void SetRank(int i, int a_rank) { Queue([i, a_rank]() { DoSetRank(i, a_rank); }); }
+@@ -918,6 +1140,12 @@
+ 			else if (k == "bLawbringerFightsFree") lawbringerFightsFree = n != 0;
+ 			else if (k == "bIncludeWitches") includeWitches = n != 0;
+ 			else if (k == "bBlessings") blessings = n != 0;
++			else if (k == "bOfferingPower") offeringPower = n != 0;
++			else if (k == "bAutoRank") autoRank = n != 0;
++			else if (k == "iDaysSister") daysSister = std::max(0, n);
++			else if (k == "iDaysBlessed") daysBlessed = std::max(0, n);
++			else if (k == "iFavorSister") favorSister = std::max(0, n);
++			else if (k == "iFavorBlessed") favorBlessed = std::max(0, n);
+ 			else if (k == "Extra" && !v.empty()) g_extraFactionText.push_back(v);
+ 			else {
+ 				for (int i = 0; i < kCovenCount; ++i) {
+@@ -943,7 +1171,13 @@
+ 		  << "iBetrayalMode = " << betrayalMode.load() << "\n"
+ 		  << "bLawbringerFightsFree = " << int(lawbringerFightsFree.load()) << "\n"
+ 		  << "bIncludeWitches = " << int(includeWitches.load()) << "\n"
+-		  << "bBlessings = " << int(blessings.load()) << "\n\n"
++		  << "bBlessings = " << int(blessings.load()) << "\n"
++		  << "bOfferingPower = " << int(offeringPower.load()) << "\n"
++		  << "bAutoRank = " << int(autoRank.load()) << "\n"
++		  << "iDaysSister = " << daysSister.load() << "\n"
++		  << "iDaysBlessed = " << daysBlessed.load() << "\n"
++		  << "iFavorSister = " << favorSister.load() << "\n"
++		  << "iFavorBlessed = " << favorBlessed.load() << "\n\n"
+ 		  << "[Covens]\n";
+ 		for (int i = 0; i < kCovenCount; ++i) {
+ 			f << "b" << kCovens[i].key << " = " << int(covenEnabled[i].load()) << "\n";
+diff -ruN a/dp/make_esp.py b/dp/make_esp.py
+--- a/dp/make_esp.py	2026-12-09 02:48:02.108916870 -0500
++++ b/dp/make_esp.py	2026-12-09 02:48:02.110282325 -0500
+@@ -15,14 +15,14 @@
+     (0x804, 'DP_CovenOrphanRock', 'Orphan Rock Coven'),
+ ]
+ RANKS = ['Apprentice', 'Coven Sister', 'Hagraven-Blessed']
+-RANK_SCALE = [0.5, 1.0, 1.5]
++RANK_MAG = [10.0, 40.0, 75.0]   # blessing strength per rank (%)
+ # blessing per coven: (actor value index, base magnitude, effect name, description with <mag>)
+ BLESS = [
+-    (149, 25.0, "Briarheart's Black Gale",   'The coven of Bleakwind breathes its cold hatred into your spells. Destruction spells are <mag>% stronger.'),
+-    (109, 25.0, 'Whispers of the Unburied',  'The matriarchs of Lost Valley taught the dead to answer you. Conjuration spells cost <mag>% less to cast.'),
+-    (108, 25.0, 'Feathers Under the Skin',   'Ravenscar left something crawling beneath your flesh. Alteration spells cost <mag>% less to cast.'),
+-    (106, 15.0, "Melka's Bitter Cauldron",   'Melka shared the secrets of her cauldron, and the price was blood. Potions you mix are <mag>% stronger.'),
+-    (156, 25.0, "Crone's Stolen Breath",     'The witches of Orphan Rock feed you breath stolen from the dying. Magicka regenerates <mag>% faster.'),
++    (149, 25.0, 'Bleakwind Hex',  'Destruction spells are <mag>% stronger.'),
++    (109, 25.0, 'Bone Pact',      'Conjuration spells cost <mag>% less to cast.'),
++    (108, 25.0, "Raven's Mark",   'Alteration spells cost <mag>% less to cast.'),
++    (106, 15.0, "Melka's Brew",   'Potions you mix are <mag>% stronger.'),
++    (156, 25.0, "Hag's Breath",   'Magicka regenerates <mag>% faster.'),
+ ]
+ MGEF_BASE, SPEL_BASE = 0x810, 0x820
+ OWN = 0x01000000   # Skyrim.esm is master 0, so this plugin's own forms use index 01
+@@ -59,9 +59,29 @@
+         s += sub('OBND', b'\0' * 12) + sub('FULL', z(f'{bname} ({rn})')) + sub('MDOB', struct.pack('<I', 0))
+         s += sub('ETYP', struct.pack('<I', 0x13F44))  # EitherHand (harmless for abilities)
+         s += sub('DESC', z(desc)) + sub('SPIT', spit)
+-        s += sub('EFID', struct.pack('<I', OWN | mid)) + sub('EFIT', struct.pack('<fII', mag * RANK_SCALE[r], 0, 0))
++        s += sub('EFID', struct.pack('<I', OWN | mid)) + sub('EFIT', struct.pack('<fII', RANK_MAG[r], 0, 0))
+         spels.append(record('SPEL', OWN | sid, s))
+ 
++# Heart Offering: lesser power, the DLL reacts to the cast
++POWER_MGEF, POWER_SPEL = 0x815, 0x830
++pdata = struct.pack('<IfIiiHHIfIIIIffffIiIIIIiIIIfIfIIIIIIIff',
++    0x200 | 0x400 | 0x800,   # no duration, no magnitude, no area
++    0.0, 0, -1, -1, 0, 0, 0, 1.0, 0, 0, 0, 0, 0.0, 2.0, 0.0, 0.0,
++    1,        # archetype: Script (no script attached, the DLL handles it)
++    -1, 0, 0,
++    1,        # casting type: fire and forget
++    0,        # delivery: self
++    -1, 0, 0, 0, 0.0, 0, 1.0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0)
++m  = sub('EDID', z('DP_HeartOfferingEffect')) + sub('FULL', z('Heart Offering')) + sub('MDOB', struct.pack('<I', 0))
++m += sub('DATA', pdata) + sub('DNAM', z('Offer the human and daedra hearts you carry to a nearby coven member.'))
++mgefs.append(record('MGEF', OWN | POWER_MGEF, m))
++spit = struct.pack('<IIIfIIffI', 0, 0, 3, 0.0, 1, 0, 0.0, 0.0, 0)   # type 3 = lesser power, fire and forget, self
++s2  = sub('EDID', z('DP_HeartOffering')) + sub('OBND', b'\0' * 12) + sub('FULL', z('Heart Offering')) + sub('MDOB', struct.pack('<I', 0))
++s2 += sub('ETYP', struct.pack('<I', 0x25BEE))   # Voice (powers)
++s2 += sub('DESC', z('Offer the human and daedra hearts you carry to a nearby coven member.')) + sub('SPIT', spit)
++s2 += sub('EFID', struct.pack('<I', OWN | POWER_MGEF)) + sub('EFIT', struct.pack('<fII', 0.0, 0, 0))
++spels.append(record('SPEL', OWN | POWER_SPEL, s2))
++
+ body = group('FACT', facts) + group('MGEF', mgefs) + group('SPEL', spels)
+ n = len(facts) + len(mgefs) + len(spels)
+ hdr  = sub('HEDR', struct.pack('<fII', 1.71, n, 0x840))
