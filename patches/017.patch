@@ -1,0 +1,1237 @@
+diff -ruN a/dp/Menu.cpp b/dp/Menu.cpp
+--- a/dp/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/dp/Menu.cpp	2026-12-09 00:47:22.658170453 -0500
+@@ -0,0 +1,171 @@
++// Dark Pacts menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	void Check(std::atomic<bool>& a_set, const char* a_label)
++	{
++		bool v = a_set.load();
++		if (ImGui::Checkbox(a_label, &v)) {
++			a_set = v;
++			DP::SaveSettings();
++		}
++	}
++
++	void __stdcall RenderGeneral()
++	{
++		ImGui::TextWrapped("Join hagraven covens without killing them. Coven members (hagravens, Forsworn and witches of that place, including Madmen and Wormpie's) treat you as one of their own.");
++		if (!DP::PluginFound()) {
++			ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "DarkPacts.esp not found: enable it in your plugin list.");
++		}
++		Check(DP::enabled, "Enable Dark Pacts##en");
++
++		ImGui::SeparatorText("Radiant quests");
++		bool lb = false, src = false;
++		DP::RadiantListsFound(lb, src);
++		ImGui::Text("Lawbringer list: %s  |  SRC list: %s", lb ? "found" : "not found", src ? "found" : "not found");
++		Check(DP::blockRadiant, "Radiant quests never send you to kill your covens##rad");
++		ImGui::TextDisabled("Applies when you join. Quests you already have are not changed.");
++
++		ImGui::SeparatorText("Betrayal");
++		int mode = DP::betrayalMode.load();
++		bool changed = ImGui::RadioButton("Warning first, then expulsion##b0", &mode, 0);
++		changed |= ImGui::RadioButton("Instant expulsion##b1", &mode, 1);
++		changed |= ImGui::RadioButton("Off##b2", &mode, 2);
++		if (changed) {
++			DP::betrayalMode = mode;
++			DP::SaveSettings();
++		}
++		ImGui::TextDisabled("Killing a coven member always means expulsion (unless betrayal is off).");
++		Check(DP::lawbringerFightsFree, "Fighting at Lawbringer places (Cradle Stone, Blind Cliff) is not betrayal##lbf");
++
++		ImGui::SeparatorText("Members");
++		Check(DP::includeWitches, "Witches and hags born in a coven place join it too##wit");
++		ImGui::TextDisabled("Extra enemy factions can be added in DarkPacts.ini ([Factions] Extra = Plugin.esp|hexid).");
++
++		ImGui::SeparatorText("SkyrimNet");
++		if (!DP::SkyrimNetFound()) {
++			ImGui::TextDisabled("SkyrimNet not detected: the covens still work, but nobody talks about it.");
++		}
++		Check(DP::skyrimNet, "Tell SkyrimNet when you join, rise, betray or leave##net");
++		ImGui::TextDisabled("Joining by conversation comes in a later version. For now, join here.");
++	}
++
++	void RenderCoven(int i)
++	{
++		const auto& info = DP::kCovens[i];
++		const auto  st = DP::GetStatus(i);
++		const auto  id = std::to_string(i);
++
++		ImGui::TextWrapped("%s", info.where);
++		Check(DP::covenEnabled[i], ("Coven active##ce" + id).c_str());
++		if (!st.factionFound) {
++			ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Coven faction missing (DarkPacts.esp).");
++			return;
++		}
++		for (auto& p : st.places) {
++			if (!p.found) {
++				ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "%s: place not found in your game", p.name.c_str());
++			} else if (p.lawbringer) {
++				ImGui::Text("%s: Lawbringer place, held by %s", p.name.c_str(), p.ownerName.c_str());
++			} else {
++				ImGui::Text("%s", p.name.c_str());
++			}
++		}
++		if (st.locked) {
++			ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Locked: %s", st.lockReason.c_str());
++			return;
++		}
++
++		ImGui::Separator();
++		if (st.member) {
++			ImGui::Text("Status: Member - %s%s", DP::kRanks[st.rank], st.warnings > 0 ? "  (warned once)" : "");
++		} else {
++			ImGui::Text("Status: Outsider");
++		}
++		ImGui::Text("Members met this session: %d", st.knownMembers);
++
++		if (!st.member) {
++			if (ImGui::Button(("Join the coven##join" + id).c_str())) {
++				DP::Join(i);
++			}
++		} else {
++			int rank = st.rank;
++			if (ImGui::Combo(("Rank##rank" + id).c_str(), &rank, DP::kRanks, DP::kRankCount)) {
++				DP::SetRank(i, rank);
++			}
++			if (ImGui::Button(("Leave the coven##leave" + id).c_str())) {
++				DP::Leave(i, false);
++			}
++		}
++
++		for (int p = 0; p < static_cast<int>(st.places.size()); ++p) {
++			if (!st.places[p].lawbringer) {
++				continue;
++			}
++			ImGui::SeparatorText(("Lawbringer: " + st.places[p].name).c_str());
++			std::string why;
++			const bool  can = DP::CanHandOver(i, p, why);
++			if (!can) {
++				ImGui::BeginDisabled();
++			}
++			if (ImGui::Button(("Hand it to Madanach without bloodshed##ho" + id + "_" + std::to_string(p)).c_str())) {
++				DP::HandOverToMadanach(i, p);
++			}
++			if (!can) {
++				ImGui::EndDisabled();
++				ImGui::TextDisabled("%s", why.c_str());
++			}
++			ImGui::TextDisabled("Lawbringer replaces the current occupants with Madanach's Forsworn, as with a normal claim.");
++		}
++	}
++
++	void __stdcall RenderBleakwind() { RenderCoven(0); }
++	void __stdcall RenderLostValley() { RenderCoven(1); }
++	void __stdcall RenderRavenscar() { RenderCoven(2); }
++	void __stdcall RenderBlindCliff() { RenderCoven(3); }
++
++	void __stdcall RenderInfo()
++	{
++		ImGui::TextWrapped("How it works:");
++		ImGui::BulletText("Go to a coven place. Its hagravens, Forsworn and witches become coven members.");
++		ImGui::BulletText("Join from this menu. Members stop attacking you; other covens stay hostile.");
++		ImGui::BulletText("While you belong, radiant quests (Lawbringer / SRC lists) skip the coven places.");
++		ImGui::BulletText("Attack a member: a warning. Again (or kill one): you are cast out.");
++		ImGui::BulletText("Blind Cliff Coven unlocks after The Affairs of Hagravens, if Melka lives.");
++		ImGui::BulletText("Cradle Stone / Blind Cliff: as Coven Sister and Madanach's ally, hand them to Madanach.");
++		ImGui::Separator();
++		ImGui::Text("Sided with Madanach: %s", DP::SidedWithMadanach() ? "yes" : "no");
++		ImGui::Text("Lawbringer: %s  |  SkyrimNet: %s", DP::LawbringerFound() ? "found" : "not found", DP::SkyrimNetFound() ? "found" : "not found");
++		ImGui::TextDisabled("Log: Documents/My Games/Skyrim Special Edition/SKSE/DarkPacts.log");
++	}
++
++	HMODULE menuFramework = nullptr;
++}
++
++namespace DP
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Dark Pacts");
++		SKSEMenuFramework::AddSectionItem("General", RenderGeneral);
++		SKSEMenuFramework::AddSectionItem("Bleakwind Coven", RenderBleakwind);
++		SKSEMenuFramework::AddSectionItem("Lost Valley Coven", RenderLostValley);
++		SKSEMenuFramework::AddSectionItem("Ravenscar Coven", RenderRavenscar);
++		SKSEMenuFramework::AddSectionItem("Blind Cliff Coven", RenderBlindCliff);
++		SKSEMenuFramework::AddSectionItem("Info", RenderInfo);
++		logger::info("Menu registered");
++	}
++}
+diff -ruN a/dp/Settings.h b/dp/Settings.h
+--- a/dp/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ b/dp/Settings.h	2026-12-09 00:47:22.658343409 -0500
+@@ -0,0 +1,70 @@
++#pragma once
++
++// Dark Pacts - join hagraven covens (settings, coven table and the functions the menu uses)
++
++namespace DP
++{
++	// ---------------- settings (Data/SKSE/Plugins/DarkPacts.ini) ----------------
++	inline std::atomic<bool> enabled{ true };
++	inline std::atomic<bool> skyrimNet{ true };        // tell SkyrimNet about joins, rank changes and betrayals
++	inline std::atomic<bool> blockRadiant{ true };     // add coven places to the Lawbringer / SRC radiant exclusion lists
++	inline std::atomic<int>  betrayalMode{ 0 };        // 0 warning first, 1 instant expulsion, 2 off
++	inline std::atomic<bool> lawbringerFightsFree{ true };  // fighting at Lawbringer places (Cradle Stone, Blind Cliff) is never betrayal
++	inline std::atomic<bool> includeWitches{ true };   // witches/hags (Warlock faction) born in a coven place join the coven
++
++	inline constexpr int kCovenCount = 4;
++	inline constexpr int kRankCount = 3;
++	inline constexpr const char* kRanks[kRankCount] = { "Apprentice", "Coven Sister", "Hagraven-Blessed" };
++
++	struct CovenInfo
++	{
++		const char* key;    // ini / log key
++		const char* name;   // shown in the menu and told to SkyrimNet
++		const char* where;  // short description for the menu
++	};
++	inline constexpr CovenInfo kCovens[kCovenCount] = {
++		{ "Bleakwind", "Bleakwind Coven", "Bleakwind Bluff (northwest of Rorikstead)" },
++		{ "LostValley", "Lost Valley Coven", "Lost Valley Redoubt + Cradle Stone Tower" },
++		{ "Ravenscar", "Ravenscar Coven", "Ravenscar Hollow (northwest of Solitude)" },
++		{ "BlindCliff", "Blind Cliff Coven", "Blind Cliff Cave (Melka's tower)" },
++	};
++	inline std::atomic<bool> covenEnabled[kCovenCount]{ true, true, true, true };
++
++	// ---------------- read-only status for the menu ----------------
++	struct PlaceStatus
++	{
++		std::string name;
++		bool        found = false;
++		bool        lawbringer = false;  // Lawbringer can claim this place
++		int         owner = -1;          // Lawbringer owner index (0 = original enemies, 15 = Madanach's Forsworn)
++		std::string ownerName;
++	};
++	struct CovenStatus
++	{
++		bool                     factionFound = false;
++		bool                     member = false;
++		int                      rank = 0;
++		int                      warnings = 0;
++		bool                     locked = false;   // Blind Cliff before The Affairs of Hagravens
++		std::string              lockReason;
++		int                      knownMembers = 0;  // members assigned so far (this session)
++		std::vector<PlaceStatus> places;
++	};
++	CovenStatus GetStatus(int a_coven);
++	bool        PluginFound();          // DarkPacts.esp loaded
++	bool        SkyrimNetFound();
++	bool        LawbringerFound();
++	bool        RadiantListsFound(bool& a_lawbringer, bool& a_src);
++	bool        SidedWithMadanach();
++
++	// ---------------- actions (queued to the game thread) ----------------
++	void Join(int a_coven);
++	void Leave(int a_coven, bool a_expelled);
++	void SetRank(int a_coven, int a_rank);
++	void HandOverToMadanach(int a_coven, int a_place);
++	bool CanHandOver(int a_coven, int a_place, std::string& a_why);
++
++	void LoadSettings();
++	void SaveSettings();
++	void RegisterMenu();
++}
+diff -ruN a/dp/main.cpp b/dp/main.cpp
+--- a/dp/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/dp/main.cpp	2026-12-09 00:47:22.658368097 -0500
+@@ -0,0 +1,929 @@
++// Dark Pacts - join hagraven covens without killing them.
++// - DarkPacts.esp (ESL) holds one faction per coven (FormIDs 0x800-0x803).
++// - Hagravens, Forsworn and witches whose editor location is a coven place are put in that coven's faction.
++// - The player joins/leaves from the menu (SkyrimNet conversation join comes in a later version).
++// - While a member, the coven places are added to the radiant exclusion lists of Lawbringer
++//   (vf_RadiantExclusion, Update.esm 0x5F9001) and SRC Exclude from Radiant System (SRC_ERS.esp 0x800).
++// - Cradle Stone Tower / Blind Cliff Cave can be handed to Madanach through Lawbringer's own ownership event.
++#include "Settings.h"
++
++#include <functional>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
++
++namespace
++{
++	constexpr auto kPluginFile = "DarkPacts.esp";
++
++	// vanilla factions (Skyrim.esm)
++	constexpr RE::FormID kHagravenFaction = 0x0004359E;
++	constexpr RE::FormID kForswornFaction = 0x00043599;
++	constexpr RE::FormID kWarlockFaction = 0x00026724;
++	constexpr RE::FormID kMadanachFaction = 0x000E3609;  // what Lawbringer calls "Madanach's Forsworn"
++	constexpr int        kLawbringerMadanach = 15;          // LCO.DruadachForsworn()
++
++	struct PlaceDef
++	{
++		const char* edid;      // preferred: location editor ID
++		const char* fullName;  // fallback: location name
++		RE::FormID  skyrimId;  // known Skyrim.esm FormID (0 = look it up)
++	};
++	struct CovenDef
++	{
++		RE::FormID            factionLocalId;
++		std::vector<PlaceDef> places;
++		bool                  needsMelkaQuest;
++	};
++	const CovenDef kDefs[DP::kCovenCount] = {
++		{ 0x800, { { "BleakwindBluffLocation", "Bleakwind Bluff", 0 } }, false },
++		{ 0x801, { { "LostValleyRedoubtLocation", "Lost Valley Redoubt", 0 }, { "CradleStoneTowerLocation", "Cradle Stone Tower", 0x000B239F } }, false },
++		{ 0x802, { { "RavenscarHollowLocation", "Ravenscar Hollow", 0 } }, false },
++		{ 0x803, { { "BlindCliffCaveLocation", "Blind Cliff Cave", 0x00018EED } }, true },
++	};
++
++	// ---------------- runtime data ----------------
++	struct CovenRt
++	{
++		RE::TESFaction*                faction = nullptr;
++		std::vector<RE::BGSLocation*>  places;
++		std::unordered_set<RE::FormID> assigned;  // members we added this session (for the menu count)
++	};
++	CovenRt g_rt[DP::kCovenCount];
++
++	// saved state
++	struct CovenState
++	{
++		bool        member = false;
++		std::int32_t rank = 0;
++		std::int32_t warnings = 0;
++		std::vector<RE::FormID> addedLB;   // places we put in the Lawbringer list
++		std::vector<RE::FormID> addedSRC;  // places we put in the SRC list
++	};
++	CovenState g_state[DP::kCovenCount];
++	std::mutex g_lock;
++
++	RE::TESFaction*  g_fHagraven = nullptr;
++	RE::TESFaction*  g_fForsworn = nullptr;
++	RE::TESFaction*  g_fWarlock = nullptr;
++	RE::TESFaction*  g_fMadanach = nullptr;
++	std::vector<RE::TESFaction*> g_extraFactions;  // [Factions] Extra = file|hexid
++	std::vector<std::string>     g_extraFactionText;
++
++	RE::BGSKeyword*  g_kwOwner = nullptr;   // Lawbringer LocationCurrentOwnership
++	RE::BGSKeyword*  g_kwChange = nullptr;  // Lawbringer LocationChangeOwnershipEvent
++	RE::BGSListForm* g_listLB = nullptr;    // vf_RadiantExclusion
++	RE::BGSListForm* g_listSRC = nullptr;   // SRC_ERSList
++	RE::TESQuest*    g_melkaQuest = nullptr;  // dunBlindCliffQST
++	bool             g_pluginFound = false;
++	bool             g_skyrimNetFound = false;
++
++	std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_lastHit;
++
++	// ---------------- helpers ----------------
++	bool InPlace(const RE::BGSLocation* a_loc, const RE::BGSLocation* a_place)
++	{
++		for (auto l = a_loc; l; l = l->parentLoc) {
++			if (l == a_place) {
++				return true;
++			}
++		}
++		return false;
++	}
++
++	int LawbringerOwner(const RE::BGSLocation* a_loc)
++	{
++		if (!a_loc || !g_kwOwner) {
++			return -1;
++		}
++		for (auto& kd : a_loc->keywordData) {
++			if (kd.keyword == g_kwOwner) {
++				return static_cast<int>(kd.data);
++			}
++		}
++		return -1;  // place not managed by Lawbringer
++	}
++
++	std::string LawbringerOwnerName(int a_owner)
++	{
++		switch (a_owner) {
++		case 0:
++			return "original occupants";
++		case 1:
++			return "the player";
++		case 2:
++			return "the Hold";
++		case 3:
++			return "the Empire";
++		case 4:
++			return "the Stormcloaks";
++		case 12:
++			return "the Forsworn";
++		case 15:
++			return "Madanach's Forsworn";
++		default:
++			return std::format("owner #{}", a_owner);
++		}
++	}
++
++	bool MelkaUnlocked(std::string* a_why = nullptr)
++	{
++		if (!g_melkaQuest) {
++			if (a_why) {
++				*a_why = "The Affairs of Hagravens quest not found";
++			}
++			return false;
++		}
++		if (g_melkaQuest->GetCurrentStageID() == 200) {  // "The Hagraven Melka is dead."
++			if (a_why) {
++				*a_why = "Melka is dead";
++			}
++			return false;
++		}
++		if (g_melkaQuest->IsCompleted() || g_melkaQuest->GetCurrentStageID() >= 100) {
++			return true;
++		}
++		if (a_why) {
++			*a_why = "Finish 'The Affairs of Hagravens' (help Melka take back her tower) to unlock";
++		}
++		return false;
++	}
++
++	bool CovenLocked(int i, std::string* a_why = nullptr)
++	{
++		return kDefs[i].needsMelkaQuest && !MelkaUnlocked(a_why);
++	}
++
++	bool IsCovenType(RE::Actor* a)
++	{
++		if ((g_fHagraven && a->IsInFaction(g_fHagraven)) || (g_fForsworn && a->IsInFaction(g_fForsworn))) {
++			return true;
++		}
++		if (DP::includeWitches && g_fWarlock && a->IsInFaction(g_fWarlock)) {
++			return true;  // only reached for actors born in a coven place
++		}
++		for (auto f : g_extraFactions) {
++			if (a->IsInFaction(f)) {
++				return true;
++			}
++		}
++		return false;
++	}
++
++	bool UsedByQuest(RE::Actor* a)
++	{
++		auto aliases = a->extraList.GetByType<RE::ExtraAliasInstanceArray>();
++		return aliases && !aliases->aliases.empty();
++	}
++
++	// which coven place (if any) an actor belongs to
++	int CovenOf(RE::Actor* a, RE::BGSLocation** a_place = nullptr)
++	{
++		auto origin = a->GetEditorLocation();
++		if (!origin) {
++			return -1;
++		}
++		for (int i = 0; i < DP::kCovenCount; ++i) {
++			for (auto p : g_rt[i].places) {
++				if (InPlace(origin, p)) {
++					if (a_place) {
++						*a_place = p;
++					}
++					return i;
++				}
++			}
++		}
++		return -1;
++	}
++
++	RE::Actor* NearestMember(int i, float a_maxDist = 3000.0f)
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		auto lists = RE::ProcessLists::GetSingleton();
++		if (!player || !lists || !g_rt[i].faction) {
++			return nullptr;
++		}
++		RE::Actor* best = nullptr;
++		float      bestD = a_maxDist;
++		for (auto& h : lists->highActorHandles) {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!a || a->IsDead() || !a->IsInFaction(g_rt[i].faction)) {
++				continue;
++			}
++			const float d = a->GetPosition().GetDistance(player->GetPosition());
++			if (d < bestD) {
++				bestD = d;
++				best = a;
++			}
++		}
++		return best;
++	}
++
++	// ---------------- SkyrimNet ----------------
++	void SkyrimNetEvent(const char* a_type, const std::string& a_text, RE::Actor* a_src, RE::Actor* a_target)
++	{
++		if (!DP::skyrimNet || !g_skyrimNetFound) {
++			return;
++		}
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_type), RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a_src), static_cast<RE::Actor*>(a_target));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, cb);
++	}
++
++	void SkyrimNetNarrate(const std::string& a_text, RE::Actor* a_speaker)
++	{
++		if (!DP::skyrimNet || !g_skyrimNetFound) {
++			return;
++		}
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a_speaker), static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
++		vm->DispatchStaticCall("SkyrimNetApi", "DirectNarration", args, cb);
++	}
++
++	// SKSE mod event "DarkPacts_Event": str_arg = joined|left|expelled|warned|rank|handover, num_arg = coven index
++	void SendModEvent(const char* a_kind, int a_coven)
++	{
++		SKSE::ModCallbackEvent ev{ "DarkPacts_Event", a_kind, static_cast<float>(a_coven), RE::PlayerCharacter::GetSingleton() };
++		if (auto src = SKSE::GetModCallbackEventSource()) {
++			src->SendEvent(&ev);
++		}
++	}
++
++	// ---------------- radiant exclusion lists ----------------
++	void AddToList(RE::BGSListForm* a_list, RE::BGSLocation* a_loc, std::vector<RE::FormID>& a_added)
++	{
++		if (!a_list || !a_loc || a_list->HasForm(a_loc)) {
++			return;  // already there (Lawbringer/SRC/other coven put it): not ours to remove later
++		}
++		a_list->AddForm(a_loc);
++		a_added.push_back(a_loc->GetFormID());
++	}
++
++	void RemoveFromList(RE::BGSListForm* a_list, std::vector<RE::FormID>& a_added)
++	{
++		if (a_list && a_list->scriptAddedTempForms) {
++			auto& arr = *a_list->scriptAddedTempForms;
++			for (auto id : a_added) {
++				for (auto it = arr.begin(); it != arr.end(); ++it) {
++					if (*it == id) {
++						arr.erase(it);
++						break;
++					}
++				}
++			}
++		}
++		a_added.clear();
++	}
++
++	// other covens the player belongs to may share a place (not the case today, but keep it safe)
++	void ApplyRadiant(int i, bool a_add)
++	{
++		auto& st = g_state[i];
++		if (a_add) {
++			if (!DP::blockRadiant) {
++				return;
++			}
++			for (auto p : g_rt[i].places) {
++				AddToList(g_listLB, p, st.addedLB);
++				AddToList(g_listSRC, p, st.addedSRC);
++			}
++			logger::info("{}: places excluded from radiant quests (Lawbringer list {}, SRC list {})", DP::kCovens[i].name, st.addedLB.size(), st.addedSRC.size());
++		} else {
++			RemoveFromList(g_listLB, st.addedLB);
++			RemoveFromList(g_listSRC, st.addedSRC);
++			logger::info("{}: radiant exclusions removed", DP::kCovens[i].name);
++		}
++	}
++
++	// ---------------- membership of NPCs ----------------
++	void AssignMembers()
++	{
++		if (!DP::enabled || !g_pluginFound) {
++			return;
++		}
++		auto player = RE::PlayerCharacter::GetSingleton();
++		auto lists = RE::ProcessLists::GetSingleton();
++		if (!player || !lists) {
++			return;
++		}
++		auto here = player->GetCurrentLocation();
++		bool near = false;
++		for (int i = 0; i < DP::kCovenCount && !near; ++i) {
++			for (auto p : g_rt[i].places) {
++				if (InPlace(here, p)) {
++					near = true;
++					break;
++				}
++			}
++		}
++		if (!near) {
++			return;
++		}
++		for (auto& h : lists->highActorHandles) {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!a || a->IsChild() || a->IsPlayerTeammate()) {
++				continue;
++			}
++			RE::BGSLocation* place = nullptr;
++			const int        i = CovenOf(a, &place);
++			if (i < 0 || !DP::covenEnabled[i] || !g_rt[i].faction || a->IsInFaction(g_rt[i].faction)) {
++				continue;
++			}
++			if (CovenLocked(i) || LawbringerOwner(place) > 0 || !IsCovenType(a) || UsedByQuest(a)) {
++				continue;  // Melka's quest not done / place claimed by Lawbringer / wrong type / quest NPC
++			}
++			a->AddToFaction(g_rt[i].faction, 0);
++			{
++				std::scoped_lock l(g_lock);
++				g_rt[i].assigned.insert(a->GetFormID());
++			}
++			logger::info("{} joined the {} ({})", a->GetDisplayFullName(), DP::kCovens[i].name, place ? place->GetName() : "?");
++			if (g_state[i].member) {
++				a->StopCombat();
++			}
++		}
++	}
++
++	// ---------------- player membership (game thread) ----------------
++	void DoJoin(int i)
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!player || !g_rt[i].faction) {
++			return;
++		}
++		std::string why;
++		if (CovenLocked(i, &why)) {
++			RE::DebugNotification(std::format("{}: {}", DP::kCovens[i].name, why).c_str());
++			return;
++		}
++		auto& st = g_state[i];
++		st.member = true;
++		st.warnings = 0;
++		st.rank = std::clamp(st.rank, 0, DP::kRankCount - 1);
++		player->AddToFaction(g_rt[i].faction, static_cast<std::int8_t>(st.rank));
++		AssignMembers();
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& h : lists->highActorHandles) {
++				auto ap = h.get();
++				if (ap && ap->IsInFaction(g_rt[i].faction)) {
++					ap->StopCombat();
++				}
++			}
++		}
++		ApplyRadiant(i, true);
++		logger::info("Player joined the {} as {}", DP::kCovens[i].name, DP::kRanks[st.rank]);
++		RE::DebugNotification(std::format("You are now part of the {} ({}).", DP::kCovens[i].name, DP::kRanks[st.rank]).c_str());
++		const auto pname = std::string(player->GetDisplayFullName());
++		SkyrimNetEvent("dark_pact_joined", std::format("{} was accepted into the {}, a hagraven coven of the Reach, as {}. The coven's hagravens, witches and Forsworn now treat {} as one of their own.", pname, DP::kCovens[i].name, DP::kRanks[st.rank], pname), player, nullptr);
++		if (auto m = NearestMember(i)) {
++			SkyrimNetNarrate(std::format("{} has just been accepted into the {} as {}. {} acknowledges the new sister of the coven.", pname, DP::kCovens[i].name, DP::kRanks[st.rank], m->GetDisplayFullName()), m);
++		}
++		SendModEvent("joined", i);
++	}
++
++	void DoLeave(int i, bool a_expelled)
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!player || !g_rt[i].faction || !g_state[i].member) {
++			return;
++		}
++		g_state[i].member = false;
++		g_state[i].warnings = 0;
++		player->RemoveFromFaction(g_rt[i].faction);
++		ApplyRadiant(i, false);
++		const auto pname = std::string(player->GetDisplayFullName());
++		logger::info("Player {} the {}", a_expelled ? "was expelled from" : "left", DP::kCovens[i].name);
++		RE::DebugNotification(a_expelled ? std::format("The {} has cast you out.", DP::kCovens[i].name).c_str() : std::format("You left the {}.", DP::kCovens[i].name).c_str());
++		SkyrimNetEvent(a_expelled ? "dark_pact_expelled" : "dark_pact_left",
++			a_expelled ? std::format("{} betrayed the {} by attacking its members and was cast out. The coven now sees {} as an enemy.", pname, DP::kCovens[i].name, pname) :
++						 std::format("{} left the {} hagraven coven.", pname, DP::kCovens[i].name),
++			player, nullptr);
++		SendModEvent(a_expelled ? "expelled" : "left", i);
++	}
++
++	void DoSetRank(int i, int a_rank)
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!player || !g_rt[i].faction) {
++			return;
++		}
++		a_rank = std::clamp(a_rank, 0, DP::kRankCount - 1);
++		const bool up = a_rank > g_state[i].rank;
++		g_state[i].rank = a_rank;
++		if (!g_state[i].member) {
++			return;
++		}
++		player->AddToFaction(g_rt[i].faction, static_cast<std::int8_t>(a_rank));  // AddToFaction updates the rank
++		const auto pname = std::string(player->GetDisplayFullName());
++		RE::DebugNotification(std::format("{}: you are now {}.", DP::kCovens[i].name, DP::kRanks[a_rank]).c_str());
++		SkyrimNetEvent("dark_pact_rank", std::format("{} is now {} of the {}{}.", pname, DP::kRanks[a_rank], DP::kCovens[i].name, up ? ", honored by the coven" : ""), player, nullptr);
++		SendModEvent("rank", i);
++	}
++
++	bool SendStoryEvent(RE::BGSKeyword* a_kw, RE::BGSLocation* a_loc, int a_v1, int a_v2)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a_kw) {
++			return false;
++		}
++		auto policy = vm->GetObjectHandlePolicy();
++		const auto handle = policy->GetHandleForObject(a_kw->GetFormType(), a_kw);
++		if (handle == policy->EmptyHandle()) {
++			return false;
++		}
++		RE::BSTSmartPointer<RE::BSScript::Object> obj;
++		if (!vm->FindBoundObject(handle, "Keyword", obj)) {
++			if (!vm->CreateObject("Keyword", obj) || !obj) {
++				return false;
++			}
++			vm->BindObject(obj, handle, false);
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::BGSLocation*>(a_loc), static_cast<RE::TESObjectREFR*>(nullptr), static_cast<RE::TESObjectREFR*>(nullptr), static_cast<std::int32_t>(a_v1), static_cast<std::int32_t>(a_v2));
++		return vm->DispatchMethodCall(obj, "SendStoryEvent", args, cb);
++	}
++
++	void DoHandOver(int i, int a_place)
++	{
++		std::string why;
++		if (!DP::CanHandOver(i, a_place, why)) {
++			RE::DebugNotification(why.c_str());
++			return;
++		}
++		auto loc = g_rt[i].places[a_place];
++		const bool ok = SendStoryEvent(g_kwChange, loc, kLawbringerMadanach, 1);  // same event Lawbringer's banner sends
++		logger::info("Hand over {} to Madanach: {}", loc->GetName(), ok ? "sent" : "FAILED");
++		if (!ok) {
++			RE::DebugNotification("Could not reach Lawbringer. Nothing changed.");
++			return;
++		}
++		auto player = RE::PlayerCharacter::GetSingleton();
++		const auto pname = std::string(player->GetDisplayFullName());
++		RE::DebugNotification(std::format("The {} hands {} to Madanach's Forsworn. The change happens when you leave or after a while.", DP::kCovens[i].name, loc->GetName()).c_str());
++		SkyrimNetEvent("dark_pact_handover", std::format("Through {}, the {} handed {} to Madanach's Forsworn without bloodshed.", pname, DP::kCovens[i].name, loc->GetName()), player, nullptr);
++		SendModEvent("handover", i);
++	}
++
++	// ---------------- betrayal ----------------
++	void OnPlayerHits(RE::Actor* a_target, bool a_killed)
++	{
++		if (DP::betrayalMode == 2 || !a_target) {
++			return;
++		}
++		RE::BGSLocation* place = nullptr;
++		for (int i = 0; i < DP::kCovenCount; ++i) {
++			if (!g_state[i].member || !g_rt[i].faction || !a_target->IsInFaction(g_rt[i].faction)) {
++				continue;
++			}
++			CovenOf(a_target, &place);
++			if (DP::lawbringerFightsFree && LawbringerOwner(place) >= 0) {
++				continue;  // conquering a Lawbringer place is allowed
++			}
++			if (!a_killed) {
++				const auto now = std::chrono::steady_clock::now();
++				auto&      last = g_lastHit[a_target->GetFormID()];
++				if (now - last < 10s) {
++					continue;  // one strike per target every 10 s
++				}
++				last = now;
++			}
++			auto& st = g_state[i];
++			if (DP::betrayalMode == 0 && !a_killed && st.warnings == 0) {
++				st.warnings = 1;
++				logger::info("Warning from the {} ({} was attacked)", DP::kCovens[i].name, a_target->GetDisplayFullName());
++				RE::DebugNotification(std::format("The {} will not forgive another attack.", DP::kCovens[i].name).c_str());
++				SkyrimNetNarrate(std::format("{} just attacked {}, a member of the {}. The coven warns that the next attack means betrayal.", RE::PlayerCharacter::GetSingleton()->GetDisplayFullName(), a_target->GetDisplayFullName(), DP::kCovens[i].name), a_target->IsDead() ? nullptr : a_target);
++				SendModEvent("warned", i);
++				continue;
++			}
++			DoLeave(i, true);
++		}
++	}
++
++	class Sinks : public RE::BSTEventSink<RE::TESHitEvent>, public RE::BSTEventSink<RE::TESDeathEvent>
++	{
++	public:
++		static Sinks* Get()
++		{
++			static Sinks s;
++			return &s;
++		}
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
++		{
++			if (e && e->cause && e->cause->IsPlayerRef() && e->target) {
++				if (auto a = e->target->As<RE::Actor>(); a && !a->IsPlayerRef()) {
++					OnPlayerHits(a, false);
++				}
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESDeathEvent* e, RE::BSTEventSource<RE::TESDeathEvent>*) override
++		{
++			if (e && e->dead && e->actorKiller && e->actorKiller->IsPlayerRef() && e->actorDying) {
++				if (auto a = e->actorDying->As<RE::Actor>()) {
++					OnPlayerHits(a, true);
++				}
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++
++	// ---------------- timer ----------------
++	void StartTimer()
++	{
++		std::thread([]() {
++			for (;;) {
++				std::this_thread::sleep_for(2s);
++				SKSE::GetTaskInterface()->AddTask([]() { AssignMembers(); });
++			}
++		}).detach();
++	}
++
++	// ---------------- save / load ----------------
++	constexpr std::uint32_t kSerID = 'DPCT';
++	constexpr std::uint32_t kSerData = 'DATA';
++
++	void WriteIds(SKSE::SerializationInterface* a, const std::vector<RE::FormID>& v)
++	{
++		const auto n = static_cast<std::uint32_t>(v.size());
++		a->WriteRecordData(n);
++		for (auto id : v) {
++			a->WriteRecordData(id);
++		}
++	}
++	void ReadIds(SKSE::SerializationInterface* a, std::vector<RE::FormID>& v)
++	{
++		std::uint32_t n = 0;
++		a->ReadRecordData(n);
++		v.clear();
++		for (std::uint32_t k = 0; k < n; ++k) {
++			RE::FormID id = 0, nid = 0;
++			a->ReadRecordData(id);
++			if (a->ResolveFormID(id, nid)) {
++				v.push_back(nid);
++			}
++		}
++	}
++
++	void OnSave(SKSE::SerializationInterface* a)
++	{
++		if (!a->OpenRecord(kSerData, 1)) {
++			return;
++		}
++		const std::uint32_t n = DP::kCovenCount;
++		a->WriteRecordData(n);
++		for (auto& st : g_state) {
++			const std::uint8_t m = st.member ? 1 : 0;
++			a->WriteRecordData(m);
++			a->WriteRecordData(st.rank);
++			a->WriteRecordData(st.warnings);
++			WriteIds(a, st.addedLB);
++			WriteIds(a, st.addedSRC);
++		}
++	}
++
++	void OnRevert(SKSE::SerializationInterface*)
++	{
++		for (auto& st : g_state) {
++			st = {};
++		}
++		std::scoped_lock l(g_lock);
++		for (auto& r : g_rt) {
++			r.assigned.clear();
++		}
++		g_lastHit.clear();
++	}
++
++	void OnLoad(SKSE::SerializationInterface* a)
++	{
++		std::uint32_t type, version, length;
++		while (a->GetNextRecordInfo(type, version, length)) {
++			if (type != kSerData) {
++				continue;
++			}
++			std::uint32_t n = 0;
++			a->ReadRecordData(n);
++			for (std::uint32_t i = 0; i < n; ++i) {
++				CovenState  st;
++				std::uint8_t m = 0;
++				a->ReadRecordData(m);
++				a->ReadRecordData(st.rank);
++				a->ReadRecordData(st.warnings);
++				ReadIds(a, st.addedLB);
++				ReadIds(a, st.addedSRC);
++				st.member = m != 0;
++				if (i < DP::kCovenCount) {
++					g_state[i] = std::move(st);
++				}
++			}
++		}
++		for (int i = 0; i < DP::kCovenCount; ++i) {
++			logger::info("Loaded {}: {}", DP::kCovens[i].name, g_state[i].member ? std::format("member ({})", DP::kRanks[std::clamp(g_state[i].rank, 0, DP::kRankCount - 1)]) : "not a member");
++		}
++	}
++
++	// ---------------- startup ----------------
++	RE::BGSLocation* FindLocation(const PlaceDef& d)
++	{
++		auto dh = RE::TESDataHandler::GetSingleton();
++		if (d.skyrimId) {
++			if (auto l = dh->LookupForm<RE::BGSLocation>(d.skyrimId & 0xFFFFFF, "Skyrim.esm")) {
++				return l;
++			}
++		}
++		RE::BGSLocation* byName = nullptr;
++		for (auto l : dh->GetFormArray<RE::BGSLocation>()) {
++			if (!l) {
++				continue;
++			}
++			if (std::string_view(l->GetFormEditorID()) == d.edid) {
++				return l;
++			}
++			if (!byName && std::string_view(l->GetName()) == d.fullName) {
++				byName = l;
++			}
++		}
++		return byName;
++	}
++
++	void ResolveForms()
++	{
++		auto dh = RE::TESDataHandler::GetSingleton();
++		g_pluginFound = dh->LookupModByName(kPluginFile) != nullptr;
++		g_fHagraven = RE::TESForm::LookupByID<RE::TESFaction>(kHagravenFaction);
++		g_fForsworn = RE::TESForm::LookupByID<RE::TESFaction>(kForswornFaction);
++		g_fWarlock = RE::TESForm::LookupByID<RE::TESFaction>(kWarlockFaction);
++		g_fMadanach = RE::TESForm::LookupByID<RE::TESFaction>(kMadanachFaction);
++
++		for (int i = 0; i < DP::kCovenCount; ++i) {
++			g_rt[i].faction = g_pluginFound ? dh->LookupForm<RE::TESFaction>(kDefs[i].factionLocalId, kPluginFile) : nullptr;
++			g_rt[i].places.clear();
++			for (auto& p : kDefs[i].places) {
++				auto l = FindLocation(p);
++				g_rt[i].places.push_back(l);
++				logger::info("{}: place '{}' {}", DP::kCovens[i].name, p.fullName, l ? std::format("found ({:08X}, {})", l->GetFormID(), l->GetFormEditorID()) : "NOT FOUND");
++			}
++			std::erase(g_rt[i].places, nullptr);
++			logger::info("{}: faction {}", DP::kCovens[i].name, g_rt[i].faction ? "found" : "NOT FOUND (is DarkPacts.esp enabled?)");
++		}
++
++		// Lawbringer (keywords and list live in Update.esm's ID space, injected by its plugins)
++		auto kwO = dh->LookupForm<RE::BGSKeyword>(0x5F9003, "Update.esm");
++		auto kwC = dh->LookupForm<RE::BGSKeyword>(0x5F9002, "Update.esm");
++		g_kwOwner = (kwO && std::string_view(kwO->GetFormEditorID()) == "LocationCurrentOwnership") ? kwO : nullptr;
++		g_kwChange = (kwC && std::string_view(kwC->GetFormEditorID()) == "LocationChangeOwnershipEvent") ? kwC : nullptr;
++		if (!g_kwOwner && kwO) {
++			g_kwOwner = kwO;  // editor IDs may be unavailable; trust the injected form
++		}
++		if (!g_kwChange && kwC) {
++			g_kwChange = kwC;
++		}
++		g_listLB = dh->LookupForm<RE::BGSListForm>(0x5F9001, "Update.esm");
++		g_listSRC = dh->LookupModByName("SRC_ERS.esp") ? dh->LookupForm<RE::BGSListForm>(0x800, "SRC_ERS.esp") : nullptr;
++		logger::info("Lawbringer: {} | radiant lists: Lawbringer {} SRC {}", g_kwOwner ? "found" : "not found", g_listLB != nullptr, g_listSRC != nullptr);
++
++		for (auto q : dh->GetFormArray<RE::TESQuest>()) {
++			if (q && std::string_view(q->GetFormEditorID()) == "dunBlindCliffQST") {
++				g_melkaQuest = q;
++				break;
++			}
++		}
++		logger::info("The Affairs of Hagravens quest: {}", g_melkaQuest ? "found" : "not found");
++
++		g_extraFactions.clear();
++		for (auto& s : g_extraFactionText) {
++			const auto bar = s.find('|');
++			if (bar == std::string::npos) {
++				continue;
++			}
++			const std::string file = s.substr(0, bar);
++			const auto        id = static_cast<RE::FormID>(std::strtoul(s.substr(bar + 1).c_str(), nullptr, 16));
++			if (auto f = dh->LookupForm<RE::TESFaction>(id & 0xFFFFFF, file)) {
++				g_extraFactions.push_back(f);
++				logger::info("Extra coven faction: {} ({})", f->GetName(), s);
++			} else {
++				logger::warn("Extra faction not found: {}", s);
++			}
++		}
++		g_skyrimNetFound = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++		logger::info("SkyrimNet found: {}", g_skyrimNetFound);
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			ResolveForms();
++			if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
++				holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESDeathEvent>(Sinks::Get());
++			}
++			StartTimer();
++			DP::RegisterMenu();
++		} else if (m->type == SKSE::MessagingInterface::kPostLoadGame) {
++			// make sure the player is really in the factions the save says (and only those)
++			SKSE::GetTaskInterface()->AddTask([]() {
++				auto player = RE::PlayerCharacter::GetSingleton();
++				for (int i = 0; i < DP::kCovenCount; ++i) {
++					if (!player || !g_rt[i].faction) {
++						continue;
++					}
++					if (g_state[i].member) {
++						player->AddToFaction(g_rt[i].faction, static_cast<std::int8_t>(std::clamp(g_state[i].rank, 0, DP::kRankCount - 1)));
++					} else if (player->IsInFaction(g_rt[i].faction)) {
++						player->RemoveFromFaction(g_rt[i].faction);
++					}
++				}
++			});
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) {
++			return;
++		}
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "DarkPacts.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	void Queue(std::function<void()> a_fn)
++	{
++		SKSE::GetTaskInterface()->AddTask(std::move(a_fn));
++	}
++}
++
++namespace DP
++{
++	CovenStatus GetStatus(int i)
++	{
++		CovenStatus s;
++		s.factionFound = g_rt[i].faction != nullptr;
++		s.member = g_state[i].member;
++		s.rank = std::clamp(g_state[i].rank, 0, kRankCount - 1);
++		s.warnings = g_state[i].warnings;
++		s.locked = CovenLocked(i, &s.lockReason);
++		{
++			std::scoped_lock l(g_lock);
++			s.knownMembers = static_cast<int>(g_rt[i].assigned.size());
++		}
++		for (auto& p : kDefs[i].places) {
++			PlaceStatus ps;
++			ps.name = p.fullName;
++			for (auto l : g_rt[i].places) {
++				if (std::string_view(l->GetName()) == p.fullName || std::string_view(l->GetFormEditorID()) == p.edid) {
++					ps.found = true;
++					ps.owner = LawbringerOwner(l);
++					ps.lawbringer = ps.owner >= 0;
++					ps.ownerName = ps.lawbringer ? LawbringerOwnerName(ps.owner) : "";
++				}
++			}
++			s.places.push_back(std::move(ps));
++		}
++		return s;
++	}
++
++	bool PluginFound() { return g_pluginFound; }
++	bool SkyrimNetFound() { return g_skyrimNetFound; }
++	bool LawbringerFound() { return g_kwOwner != nullptr; }
++	bool RadiantListsFound(bool& a_lb, bool& a_src)
++	{
++		a_lb = g_listLB != nullptr;
++		a_src = g_listSRC != nullptr;
++		return a_lb || a_src;
++	}
++	bool SidedWithMadanach()
++	{
++		auto p = RE::PlayerCharacter::GetSingleton();
++		return p && g_fMadanach && p->IsInFaction(g_fMadanach);
++	}
++
++	bool CanHandOver(int i, int a_place, std::string& a_why)
++	{
++		if (a_place < 0 || a_place >= static_cast<int>(g_rt[i].places.size())) {
++			a_why = "Place not found.";
++			return false;
++		}
++		auto loc = g_rt[i].places[a_place];
++		const int owner = LawbringerOwner(loc);
++		if (owner < 0 || !g_kwChange) {
++			a_why = "Lawbringer does not manage this place.";
++			return false;
++		}
++		if (owner != 0) {
++			a_why = std::format("Already held by {}.", LawbringerOwnerName(owner));
++			return false;
++		}
++		if (!g_state[i].member || g_state[i].rank < 1) {
++			a_why = "You must be a Coven Sister (or higher) of this coven.";
++			return false;
++		}
++		if (!SidedWithMadanach()) {
++			a_why = "You must have sided with Madanach (No One Escapes Cidhna Mine).";
++			return false;
++		}
++		return true;
++	}
++
++	void Join(int i) { Queue([i]() { DoJoin(i); }); }
++	void Leave(int i, bool a_expelled) { Queue([i, a_expelled]() { DoLeave(i, a_expelled); }); }
++	void SetRank(int i, int a_rank) { Queue([i, a_rank]() { DoSetRank(i, a_rank); }); }
++	void HandOverToMadanach(int i, int a_place) { Queue([i, a_place]() { DoHandOver(i, a_place); }); }
++
++	// ---------------- ini ----------------
++	constexpr auto kIni = "Data/SKSE/Plugins/DarkPacts.ini";
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIni);
++		if (!f) {
++			SaveSettings();
++			return;
++		}
++		g_extraFactionText.clear();
++		std::string line;
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (line.empty() || line[0] == ';' || line[0] == '[' || eq == std::string::npos) {
++				continue;
++			}
++			auto trim = [](std::string s) {
++				s.erase(0, s.find_first_not_of(" \t"));
++				s.erase(s.find_last_not_of(" \t\r") + 1);
++				return s;
++			};
++			const std::string k = trim(line.substr(0, eq));
++			const std::string v = trim(line.substr(eq + 1));
++			const int         n = std::atoi(v.c_str());
++			if (k == "bEnabled") enabled = n != 0;
++			else if (k == "bSkyrimNet") skyrimNet = n != 0;
++			else if (k == "bBlockRadiant") blockRadiant = n != 0;
++			else if (k == "iBetrayalMode") betrayalMode = std::clamp(n, 0, 2);
++			else if (k == "bLawbringerFightsFree") lawbringerFightsFree = n != 0;
++			else if (k == "bIncludeWitches") includeWitches = n != 0;
++			else if (k == "Extra" && !v.empty()) g_extraFactionText.push_back(v);
++			else {
++				for (int i = 0; i < kCovenCount; ++i) {
++					if (k == std::string("b") + kCovens[i].key) {
++						covenEnabled[i] = n != 0;
++					}
++				}
++			}
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIni, std::ios::trunc);
++		if (!f) {
++			return;
++		}
++		f << "[General]\n"
++		  << "bEnabled = " << int(enabled.load()) << "\n"
++		  << "bSkyrimNet = " << int(skyrimNet.load()) << "\n"
++		  << "bBlockRadiant = " << int(blockRadiant.load()) << "\n"
++		  << "; 0 = warning first, 1 = instant expulsion, 2 = off\n"
++		  << "iBetrayalMode = " << betrayalMode.load() << "\n"
++		  << "bLawbringerFightsFree = " << int(lawbringerFightsFree.load()) << "\n"
++		  << "bIncludeWitches = " << int(includeWitches.load()) << "\n\n"
++		  << "[Covens]\n";
++		for (int i = 0; i < kCovenCount; ++i) {
++			f << "b" << kCovens[i].key << " = " << int(covenEnabled[i].load()) << "\n";
++		}
++		f << "\n[Factions]\n"
++		  << "; Extra enemy factions whose members (born in a coven place) join the coven. One per line: Extra = Plugin.esp|hexid\n";
++		for (auto& s : g_extraFactionText) {
++			f << "Extra = " << s << "\n";
++		}
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	logger::info("Dark Pacts loaded");
++	DP::LoadSettings();
++	if (auto ser = SKSE::GetSerializationInterface()) {
++		ser->SetUniqueID(kSerID);
++		ser->SetSaveCallback(OnSave);
++		ser->SetLoadCallback(OnLoad);
++		ser->SetRevertCallback(OnRevert);
++	}
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	return true;
++}
+diff -ruN a/dp/make_esp.py b/dp/make_esp.py
+--- a/dp/make_esp.py	1969-12-31 19:00:00.000000000 -0500
++++ b/dp/make_esp.py	2026-12-09 00:47:22.658394759 -0500
+@@ -0,0 +1,29 @@
++import struct, sys
++def sub(t, data): return t.encode() + struct.pack('<H', len(data)) + data
++def z(s): return s.encode('cp1252') + b'\0'
++def record(t, fid, data, flags=0):
++    return t.encode() + struct.pack('<IIIIHH', len(data), flags, fid, 0, 44, 0) + data
++def group(label, recs):
++    body = b''.join(recs)
++    return b'GRUP' + struct.pack('<I', 24 + len(body)) + label.encode() + struct.pack('<iHHHH', 0, 0, 0, 0, 0) + body
++
++COVENS = [  # (formid, editorid, name)
++    (0x800, 'DP_CovenBleakwind',  'Bleakwind Coven'),
++    (0x801, 'DP_CovenLostValley', 'Lost Valley Coven'),
++    (0x802, 'DP_CovenRavenscar',  'Ravenscar Coven'),
++    (0x803, 'DP_CovenBlindCliff', 'Blind Cliff Coven'),
++]
++RANKS = ['Apprentice', 'Coven Sister', 'Hagraven-Blessed']
++facts = []
++for fid, edid, name in COVENS:
++    d  = sub('EDID', z(edid)) + sub('FULL', z(name))
++    d += sub('XNAM', struct.pack('<IiI', fid, 0, 2))      # members are allies of each other
++    d += sub('DATA', struct.pack('<I', 0x1))               # hidden from PC
++    for i, r in enumerate(RANKS):
++        d += sub('RNAM', struct.pack('<I', i)) + sub('MNAM', z(r)) + sub('FNAM', z(r))
++    facts.append(record('FACT', fid, d))
++body = group('FACT', facts)
++hdr  = sub('HEDR', struct.pack('<fII', 1.71, len(facts), 0x800 + len(facts)))
++hdr += sub('CNAM', z('Dark Pacts')) + sub('SNAM', z('Hagraven coven factions for the Dark Pacts SKSE plugin.'))
++tes4 = record('TES4', 0, hdr, flags=0x200)   # ESL-flagged, no masters
++open(sys.argv[1], 'wb').write(tes4 + body)
+diff -ruN a/xmake.lua b/xmake.lua
+--- a/xmake.lua	2026-12-09 00:47:22.654590732 -0500
++++ b/xmake.lua	2026-12-09 00:47:22.656441434 -0500
+@@ -70,3 +70,18 @@
+     add_headerfiles("ss/**.h")
+     add_includedirs("ss", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Dark Pacts (join hagraven covens)
++target("DarkPacts")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "DarkPacts",
++        author = "CorpseFarts",
++        description = "Join hagraven covens without killing them"
++    })
++
++    add_files("dp/**.cpp")
++    add_headerfiles("dp/**.h")
++    add_includedirs("dp", "src")
++    set_pcxxheader("src/pch.h")
