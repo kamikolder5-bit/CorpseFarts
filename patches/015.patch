@@ -1,0 +1,753 @@
+diff -rN -U2 a/fw/main.cpp b/fw/main.cpp
+--- a/fw/main.cpp	2026-12-08 20:17:01.721946298 -0500
++++ b/fw/main.cpp	2026-12-08 20:17:01.723697090 -0500
+@@ -113,4 +113,14 @@
+ 	}
+ 
++	// Serana (Dawnguard). If Serana's Secret is installed, it manages her exclusively.
++	bool g_seranaSecret = false;
++
++	bool IsSerana(RE::Actor* a)
++	{
++		auto base = a ? a->GetActorBase() : nullptr;
++		auto file = base ? base->GetFile(0) : nullptr;
++		return file && std::string_view(file->GetFilename()) == "Dawnguard.esm" && std::string_view(base->GetName()) == "Serana";
++	}
++
+ 	bool Eligible(RE::Actor* a)
+ 	{
+@@ -118,4 +128,7 @@
+ 			return false;
+ 		}
++		if (g_seranaSecret && IsSerana(a)) {
++			return false;  // handled by Serana's Secret
++		}
+ 		if (a->IsChild()) {
+ 			return false;  // nunca ninos
+@@ -341,6 +354,6 @@
+ 		if (a->Is3DLoaded() && std::string_view(a_why) != "timer") {
+ 			TellSkyrimNet(a, std::format("{} washed off the filth and is clean again.", a->GetDisplayFullName()));
+-			SendFWEvent(a, "clean");
+ 		}
++		SendFWEvent(a, "clean");
+ 	}
+ 
+@@ -351,4 +364,63 @@
+ 	}
+ 
++	void PNOWetSelf(RE::Actor* a);
++	void PNOPoop(RE::Actor* a);
++
++	// Requests from other mods (Serana's Secret):
++	//   "FearWet_Request"     str_arg = reason, num_arg = 1 pee | 2 poop | 4 skip if already stained, sender = actor
++	//   "FearWet_RequestDone" str_arg = "ok" | "blocked" | "invalid", num_arg = flags, sender = actor
++	// FearWet only does the accident (PNO, stain, counter event); the requesting mod does its own SkyrimNet narration.
++	void SendRequestDone(RE::Actor* a, const char* a_result, int a_flags)
++	{
++		SKSE::ModCallbackEvent ev{ "FearWet_RequestDone", a_result, static_cast<float>(a_flags), a };
++		if (auto source = SKSE::GetModCallbackEventSource()) {
++			source->SendEvent(&ev);
++		}
++	}
++
++	void HandleRequest(RE::Actor* a, int a_flags, const std::string& a_reason)
++	{
++		const bool pee = a_flags & 1;
++		const bool poop = a_flags & 2;
++		if (!a || a->IsDead() || !a->Is3DLoaded() || a->IsChild() || (!pee && !poop)) {
++			SendRequestDone(a, "invalid", a_flags);
++			return;
++		}
++		if ((a_flags & 4) && IsSoiled(a)) {
++			SendRequestDone(a, "blocked", a_flags);
++			return;
++		}
++		if (pee) {
++			PNOWetSelf(a);
++		}
++		if (poop) {
++			PNOPoop(a);
++			ApplySoil(a->GetHandle());
++		}
++		logger::info("Request: {} -> pee:{} poop:{} ({})", a->GetDisplayFullName(), pee, poop, a_reason);
++		SendFWEvent(a, poop ? "follower_soiled" : "follower_pee", pee, poop);
++		SendRequestDone(a, "ok", a_flags);
++	}
++
++	class RequestSink : public RE::BSTEventSink<SKSE::ModCallbackEvent>
++	{
++	public:
++		RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* e, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
++		{
++			if (!e || e->eventName != "FearWet_Request" || !e->sender) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto*             a = e->sender->As<RE::Actor>();
++			const int         flags = static_cast<int>(e->numArg + 0.5f);
++			const std::string reason = e->strArg.c_str();
++			SKSE::GetTaskInterface()->AddTask([handle = a ? a->GetHandle() : RE::ActorHandle(), flags, reason]() {
++				auto ap = handle.get();
++				HandleRequest(ap.get(), flags, reason);
++			});
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++	RequestSink g_requestSink;
++
+ 	// PNO_ExcreteAnimStart(iExcreteType, actor, furniture): 1 = orinar, 2 = cagar
+ 	void PNOExcrete(RE::Actor* a, std::int32_t a_type)
+@@ -795,4 +867,9 @@
+ 				holder->AddEventSink<RE::TESCombatEvent>(Sinks::Get());
+ 			}
++			if (auto src = SKSE::GetModCallbackEventSource()) {
++				src->AddEventSink(&g_requestSink);
++			}
++			g_seranaSecret = REX::W32::GetModuleHandleW(L"SeranasSecret") != nullptr;
++			logger::info("Serana's Secret installed: {} (FearWet ignores Serana: {})", g_seranaSecret, g_seranaSecret);
+ 			StartTimerThread();
+ 			FW::RegisterMenu();
+diff -rN -U2 a/ss/Menu.cpp b/ss/Menu.cpp
+--- a/ss/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/ss/Menu.cpp	2026-12-08 20:17:01.723765628 -0500
+@@ -0,0 +1,104 @@
++// Serana's Secret menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	bool Check(bool& a_ui, std::atomic<bool>& a_set, const char* a_label)
++	{
++		a_ui = a_set.load();
++		if (ImGui::Checkbox(a_label, &a_ui)) {
++			a_set = a_ui;
++			SS::SaveSettings();
++			return true;
++		}
++		return false;
++	}
++
++	void Slider(const char* a_label, std::atomic<int>& a_set, int a_min, int a_max, const char* a_fmt)
++	{
++		int v = a_set.load();
++		ImGui::SliderInt(a_label, &v, a_min, a_max, a_fmt);
++		a_set = v;
++		if (ImGui::IsItemDeactivatedAfterEdit()) {
++			SS::SaveSettings();
++		}
++	}
++
++	void __stdcall Render()
++	{
++		static bool b;
++		ImGui::TextWrapped("Accidents only for Serana, matching her SkyrimNet bio. FearWet does the accident (PNO, stain, cleaning) and ignores Serana while this mod is installed.");
++		Check(b, SS::enabled, "Enable##en");
++
++		ImGui::SeparatorText("Triggers");
++		for (int i = 0; i < SS::kTriggerCount; ++i) {
++			auto*             t = SS::kTriggers[i];
++			const std::string id = std::to_string(i);
++			ImGui::Text("%s", t->label);
++			Check(b, t->on, ("Enable##on" + id).c_str());
++			Slider(("Pee chance##pee" + id).c_str(), t->pee, 0, 100, "%d%%");
++			Slider(("Poop chance##poop" + id).c_str(), t->poop, 0, 100, "%d%%");
++			if (t == &SS::leak) {
++				Slider("Every##leakh", SS::leakHours, 1, 600, "%d game hours");
++				ImGui::TextDisabled("Only while she follows you and is not in combat.");
++			} else if (t == &SS::lowHealth) {
++				Slider("Health below##lowpct", SS::lowHealthPct, 5, 75, "%d%%");
++			} else if (t == &SS::creature) {
++				int mask = SS::creatureMask.load();
++				for (int c = 0; c < SS::kCreatureCount; ++c) {
++					bool on = mask & (1 << c);
++					if (c % 4 != 0) {
++						ImGui::SameLine();
++					}
++					if (ImGui::Checkbox((std::string(SS::kCreatures[c].label) + "##cr" + std::to_string(c)).c_str(), &on)) {
++						mask = on ? (mask | (1 << c)) : (mask & ~(1 << c));
++						SS::creatureMask = mask;
++						SS::SaveSettings();
++					}
++				}
++			}
++			ImGui::Separator();
++		}
++
++		ImGui::SeparatorText("General");
++		Check(b, SS::blockStained, "Nothing new happens while she is still stained##block");
++		Slider("Cooldown between accidents##cd", SS::cooldownSec, 0, 900, "%d s");
++		ImGui::SeparatorText("SkyrimNet");
++		if (!SS::SkyrimNetFound()) {
++			ImGui::TextDisabled("SkyrimNet not detected: accidents still happen, but nobody talks about them.");
++		}
++		Check(b, SS::skyrimNet, "Tell SkyrimNet (Serana reacts herself)##net");
++		ImGui::Text("When can she confess that she shits herself?");
++		int mode = SS::confessMode.load();
++		bool changed = ImGui::RadioButton("After Kindred Judgment (Harkon dead)##cm0", &mode, 0);
++		changed |= ImGui::RadioButton("Never - always keeps the secret##cm1", &mode, 1);
++		changed |= ImGui::RadioButton("Any time - if she trusts you##cm2", &mode, 2);
++		if (changed) {
++			SS::confessMode = mode;
++			SS::SaveSettings();
++		}
++		ImGui::TextWrapped("Kindred Judgment: %s  |  Right now she %s.", SS::IsHarkonGone() ? "completed" : "not completed", SS::CanConfess() ? "may confess if she trusts you" : "keeps the shitting secret");
++	}
++}
++
++namespace SS
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Serana's Secret");
++		SKSEMenuFramework::AddSectionItem("Settings", Render);
++		logger::info("Menu registered");
++	}
++}
+diff -rN -U2 a/ss/Settings.h b/ss/Settings.h
+--- a/ss/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ b/ss/Settings.h	2026-12-08 20:17:01.723736498 -0500
+@@ -0,0 +1,52 @@
++#pragma once
++
++namespace SS
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/SeranasSecret.ini";
++
++	struct Trigger
++	{
++		const char*       key;
++		const char*       label;
++		std::atomic<bool> on;
++		std::atomic<int>  pee;   // % chance she wets herself
++		std::atomic<int>  poop;  // % chance she soils herself
++	};
++
++	inline Trigger leak{ "Leak", "Random leak", { true }, { 30 }, { 50 } };
++	inline Trigger creature{ "Creature", "Creatures she fears", { true }, { 60 }, { 80 } };
++	inline Trigger lowHealth{ "LowHealth", "Low health", { true }, { 50 }, { 70 } };
++	inline Trigger bleedout{ "Bleedout", "Bleedout", { true }, { 70 }, { 90 } };
++	inline Trigger shock{ "Shock", "Shock spells", { true }, { 40 }, { 80 } };
++	inline Trigger* const kTriggers[] = { &leak, &creature, &lowHealth, &bleedout, &shock };
++	inline constexpr int  kTriggerCount = 5;
++
++	struct Creature
++	{
++		const char* label;
++		const char* match;  // part of the race editor ID
++	};
++	inline constexpr Creature kCreatures[] = {
++		{ "Spiders", "Spider" }, { "Chaurus", "Chaurus" }, { "Giants", "Giant" }, { "Trolls", "Troll" },
++		{ "Draugr", "Draugr" }, { "Skeletons", "Skeleton" }, { "Falmer", "Falmer" }, { "Skeevers", "Skeever" },
++		{ "Werewolves", "Werewolf" }, { "Bears", "Bear" }, { "Wolves", "Wolf" }
++	};
++	inline constexpr int kCreatureCount = 11;
++
++	inline std::atomic<bool> enabled{ true };
++	inline std::atomic<int>  leakHours{ 12 };
++	inline std::atomic<int>  creatureMask{ 0b111 };  // spiders, chaurus, giants
++	inline std::atomic<int>  lowHealthPct{ 25 };
++	inline std::atomic<bool> blockStained{ true };
++	inline std::atomic<int>  cooldownSec{ 120 };
++	inline std::atomic<bool> skyrimNet{ true };
++	// Confessions: 0 = after Kindred Judgment (Harkon dead), 1 = always keeps the secret, 2 = may confess any time
++	inline std::atomic<int>  confessMode{ 0 };
++
++	bool IsHarkonGone();
++	bool CanConfess();
++	bool SkyrimNetFound();
++	void LoadSettings();
++	void SaveSettings();
++	void RegisterMenu();
++}
+diff -rN -U2 a/ss/main.cpp b/ss/main.cpp
+--- a/ss/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/ss/main.cpp	2026-12-08 20:17:01.723752204 -0500
+@@ -0,0 +1,456 @@
++// Serana's Secret: accidents only for Serana, matching her SkyrimNet bio.
++// It decides when and what happens; FearWet does the accident (PNO, stain, cleaning, counter).
++#include <unordered_map>
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++using namespace std::chrono_literals;
++
++namespace
++{
++	std::mutex      g_lock;
++	RE::TESFaction* g_followerFaction = nullptr;
++	RE::TESQuest*   g_kindredJudgment = nullptr;  // DLC1VQ08: Harkon dies in it
++	bool            g_fearWet = false;
++	bool            g_skyrimNet = false;
++	bool            g_lowHealthDone = false;
++	std::chrono::steady_clock::time_point g_lastAccident{};
++	float                                 g_lastLeakCheck = -1.0f;
++	std::unordered_map<std::string, std::string> g_pendingReason;  // per flags key, last reason sent
++
++	constexpr RE::FormID kCurrentFollowerFaction = 0x5C84E;
++
++	bool IsSerana(RE::Actor* a)
++	{
++		auto base = a ? a->GetActorBase() : nullptr;
++		auto file = base ? base->GetFile(0) : nullptr;
++		return file && std::string_view(file->GetFilename()) == "Dawnguard.esm" && std::string_view(base->GetName()) == "Serana";
++	}
++
++	bool IsFollower(RE::Actor* a)
++	{
++		return a->IsPlayerTeammate() || (g_followerFaction && a->IsInFaction(g_followerFaction));
++	}
++
++	bool Ready(RE::Actor* a)
++	{
++		return SS::enabled && g_fearWet && a && IsSerana(a) && !a->IsDead() && a->Is3DLoaded();
++	}
++
++	int Roll()
++	{
++		static thread_local std::mt19937 rng{ std::random_device{}() };
++		return std::uniform_int_distribution<int>(1, 100)(rng);
++	}
++
++	// Rolls pee and poop separately and asks FearWet to do it.
++	void Request(RE::Actor* a, SS::Trigger& t, const std::string& a_reason)
++	{
++		if (!t.on || !Ready(a)) {
++			return;
++		}
++		{
++			std::scoped_lock l(g_lock);
++			const auto now = std::chrono::steady_clock::now();
++			if (g_lastAccident.time_since_epoch().count() != 0 && now - g_lastAccident < std::chrono::seconds(SS::cooldownSec.load())) {
++				return;
++			}
++		}
++		const bool pee = Roll() <= t.pee.load();
++		const bool poop = Roll() <= t.poop.load();
++		if (!pee && !poop) {
++			return;
++		}
++		const int flags = (pee ? 1 : 0) | (poop ? 2 : 0) | (SS::blockStained ? 4 : 0);
++		{
++			std::scoped_lock l(g_lock);
++			g_lastAccident = std::chrono::steady_clock::now();
++			g_pendingReason[std::to_string(flags)] = a_reason;
++		}
++		logger::info("Request: pee {} poop {} ({})", pee, poop, a_reason);
++		SKSE::ModCallbackEvent ev{ "FearWet_Request", a_reason.c_str(), static_cast<float>(flags), a };
++		if (auto src = SKSE::GetModCallbackEventSource()) {
++			src->SendEvent(&ev);
++		}
++	}
++
++	void RequestLater(RE::ActorHandle a_handle, SS::Trigger* t, std::string a_reason, int a_ms)
++	{
++		std::thread([=]() {
++			std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
++			SKSE::GetTaskInterface()->AddTask([=]() {
++				auto ap = a_handle.get();
++				Request(ap.get(), *t, a_reason);
++			});
++		}).detach();
++	}
++
++	// SkyrimNet: Serana herself reacts, following her bio
++	void Narrate(RE::Actor* a, bool a_pee, bool a_poop, const std::string& a_reason)
++	{
++		if (!SS::skyrimNet || !g_skyrimNet) {
++			return;
++		}
++		std::string text;
++		if (a_pee && !a_poop) {
++			text = std::format("*Serana has just wet herself from {}. A dark wet patch is spreading down her legs and anyone near her can see it. She has made peace with this: she either shrugs it off with a dry remark or simply ignores it and carries on.*", a_reason);
++		} else {
++			text = std::format("*Serana has just {}shat herself from {}: a soft load in her smallclothes and a brown stain between her buttocks.", a_pee ? "wet herself and " : "", a_reason);
++			if (a_pee) {
++				text += " The wetting is visible and she accepts it or ignores it as usual.";
++			}
++			if (SS::CanConfess()) {
++				text += " She finally feels free to talk about it. If she trusts the person with her, she may decide to admit that she shat herself, and even tell her past accidents, bluntly and in vivid detail. Otherwise she still keeps it to herself.*";
++			} else {
++				text += " Shitting herself is her deepest secret: while her father Harkon lives she hides it, never mentions it and flatly denies it if anyone asks.*";
++			}
++		}
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "DirectNarration", args, cb);
++	}
++
++	bool FearedCreature(RE::Actor* t, std::string& a_name)
++	{
++		auto race = t ? t->GetRace() : nullptr;
++		if (!race) {
++			return false;
++		}
++		const char* raw = race->GetFormEditorID();
++		if (!raw) {
++			return false;
++		}
++		const std::string_view edid = raw;
++		const int              mask = SS::creatureMask.load();
++		for (int i = 0; i < SS::kCreatureCount; ++i) {
++			if (!(mask & (1 << i))) {
++				continue;
++			}
++			const std::string_view m = SS::kCreatures[i].match;
++			if (edid.find(m) == std::string_view::npos) {
++				continue;
++			}
++			if (m == "Wolf" && edid.find("Werewolf") != std::string_view::npos) {
++				continue;
++			}
++			a_name = t->GetDisplayFullName();
++			return true;
++		}
++		return false;
++	}
++
++	class Sinks :
++		public RE::BSTEventSink<RE::TESCombatEvent>,
++		public RE::BSTEventSink<RE::TESHitEvent>,
++		public RE::BSTEventSink<RE::TESEnterBleedoutEvent>,
++		public RE::BSTEventSink<RE::TESMagicEffectApplyEvent>,
++		public RE::BSTEventSink<SKSE::ModCallbackEvent>
++	{
++	public:
++		static Sinks* Get()
++		{
++			static Sinks s;
++			return &s;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESCombatEvent* e, RE::BSTEventSource<RE::TESCombatEvent>*) override
++		{
++			if (!e || !e->actor) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto a = e->actor->As<RE::Actor>();
++			auto t = e->targetActor ? e->targetActor->As<RE::Actor>() : nullptr;
++			if (e->newState.get() == RE::ACTOR_COMBAT_STATE::kNone) {
++				if (IsSerana(a)) {
++					g_lowHealthDone = false;
++				}
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			if (e->newState.get() != RE::ACTOR_COMBAT_STATE::kCombat || !t) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			RE::Actor* serana = IsSerana(a) ? a : (IsSerana(t) ? t : nullptr);
++			RE::Actor* other = serana == a ? t : a;
++			std::string name;
++			if (serana && SS::creature.on && FearedCreature(other, name)) {
++				RequestLater(serana->GetHandle(), &SS::creature, "the sight of a " + name, 1200);
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
++		{
++			if (!e || !e->target || !SS::lowHealth.on || g_lowHealthDone) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto a = e->target->As<RE::Actor>();
++			if (!Ready(a)) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			const auto handle = a->GetHandle();
++			std::thread([handle]() {
++				std::this_thread::sleep_for(150ms);
++				SKSE::GetTaskInterface()->AddTask([handle]() {
++					auto ap = handle.get();
++					auto a = ap.get();
++					if (!Ready(a) || g_lowHealthDone) {
++						return;
++					}
++					auto  av = a->AsActorValueOwner();
++					float cur = av->GetActorValue(RE::ActorValue::kHealth);
++					float max = av->GetPermanentActorValue(RE::ActorValue::kHealth);
++					if (max <= 0.0f || cur <= 0.0f || (cur / max) * 100.0f > SS::lowHealthPct.load()) {
++						return;
++					}
++					g_lowHealthDone = true;
++					Request(a, SS::lowHealth, "the fear of dying");
++				});
++			}).detach();
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESEnterBleedoutEvent* e, RE::BSTEventSource<RE::TESEnterBleedoutEvent>*) override
++		{
++			auto a = e && e->actor ? e->actor->As<RE::Actor>() : nullptr;
++			if (Ready(a) && SS::bleedout.on) {
++				RequestLater(a->GetHandle(), &SS::bleedout, "being beaten down to her knees", 500);
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESMagicEffectApplyEvent* e, RE::BSTEventSource<RE::TESMagicEffectApplyEvent>*) override
++		{
++			auto a = e && e->target ? e->target->As<RE::Actor>() : nullptr;
++			if (!SS::shock.on || !Ready(a)) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto mgef = RE::TESForm::LookupByID<RE::EffectSetting>(e->magicEffect);
++			if (mgef && mgef->IsHostile() && mgef->data.resistVariable == RE::ActorValue::kResistShock) {
++				RequestLater(a->GetHandle(), &SS::shock, "being electrocuted", 300);
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		// FearWet tells us whether the accident happened
++		RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* e, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
++		{
++			if (!e || e->eventName != "FearWet_RequestDone" || !e->sender) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto a = e->sender->As<RE::Actor>();
++			if (!IsSerana(a)) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			const int   flags = static_cast<int>(e->numArg + 0.5f);
++			std::string reason = "a sudden fright";
++			{
++				std::scoped_lock l(g_lock);
++				if (auto it = g_pendingReason.find(std::to_string(flags)); it != g_pendingReason.end()) {
++					reason = it->second;
++				}
++			}
++			if (std::string_view(e->strArg.c_str()) == "ok") {
++				Narrate(a, flags & 1, flags & 2, reason);
++			} else {
++				logger::info("FearWet answered: {}", e->strArg.c_str());
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++
++	RE::Actor* FindSerana()
++	{
++		auto lists = RE::ProcessLists::GetSingleton();
++		if (!lists) {
++			return nullptr;
++		}
++		for (auto& h : lists->highActorHandles) {
++			auto ap = h.get();
++			if (IsSerana(ap.get())) {
++				return ap.get();
++			}
++		}
++		return nullptr;
++	}
++
++	// Random leak: checked every 30 real seconds
++	void CheckLeak()
++	{
++		if (!SS::enabled || !SS::leak.on) {
++			return;
++		}
++		auto cal = RE::Calendar::GetSingleton();
++		auto a = FindSerana();
++		if (!cal || !Ready(a) || !IsFollower(a) || a->IsInCombat()) {
++			return;
++		}
++		const float now = cal->GetHoursPassed();
++		if (g_lastLeakCheck < 0.0f || now < g_lastLeakCheck) {
++			g_lastLeakCheck = now;
++			return;
++		}
++		if (now - g_lastLeakCheck >= static_cast<float>(SS::leakHours.load())) {
++			g_lastLeakCheck = now;
++			Request(a, SS::leak, "getting lost in her own thoughts");
++		}
++	}
++
++	void StartTimer()
++	{
++		std::thread([]() {
++			for (;;) {
++				std::this_thread::sleep_for(30s);
++				if (auto task = SKSE::GetTaskInterface()) {
++					task->AddTask([]() { CheckLeak(); });
++				}
++			}
++		}).detach();
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
++			if (auto dh = RE::TESDataHandler::GetSingleton()) {
++				for (auto* q : dh->GetFormArray<RE::TESQuest>()) {
++					if (q && std::string_view(q->GetFormEditorID()) == "DLC1VQ08") {
++						g_kindredJudgment = q;
++						break;
++					}
++				}
++			}
++			g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr;
++			g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++			logger::info("FearWet found: {} | SkyrimNet found: {} | Kindred Judgment found: {}", g_fearWet, g_skyrimNet, g_kindredJudgment != nullptr);
++			if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
++				holder->AddEventSink<RE::TESCombatEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESEnterBleedoutEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESMagicEffectApplyEvent>(Sinks::Get());
++			}
++			if (auto src = SKSE::GetModCallbackEventSource()) {
++				src->AddEventSink(Sinks::Get());
++			}
++			StartTimer();
++			SS::RegisterMenu();
++		} else if (m->type == SKSE::MessagingInterface::kPostLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
++			g_lowHealthDone = false;
++			g_lastLeakCheck = -1.0f;
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) {
++			return;
++		}
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "SeranasSecret.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		const auto b = s.find_first_not_of(" \t\r\n");
++		const auto e = s.find_last_not_of(" \t\r\n");
++		return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
++	}
++}
++
++namespace SS
++{
++	bool IsHarkonGone()
++	{
++		return g_kindredJudgment && g_kindredJudgment->IsCompleted();
++	}
++
++	bool CanConfess()
++	{
++		switch (confessMode.load()) {
++		case 1:
++			return false;
++		case 2:
++			return true;
++		default:
++			return IsHarkonGone();
++		}
++	}
++
++	bool SkyrimNetFound() { return g_skyrimNet; }
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) {
++				continue;
++			}
++			const auto k = Trim(line.substr(0, eq));
++			int        v = 0;
++			try {
++				v = std::stoi(Trim(line.substr(eq + 1)));
++			} catch (...) {
++				continue;
++			}
++			for (auto* t : kTriggers) {
++				const std::string key = t->key;
++				if (k == "b" + key) t->on = v != 0;
++				else if (k == "i" + key + "Pee") t->pee = std::clamp(v, 0, 100);
++				else if (k == "i" + key + "Poop") t->poop = std::clamp(v, 0, 100);
++			}
++			if (k == "bEnabled") enabled = v != 0;
++			else if (k == "iLeakHours") leakHours = std::clamp(v, 1, 600);
++			else if (k == "iCreatureMask") creatureMask = v;
++			else if (k == "iLowHealthPct") lowHealthPct = std::clamp(v, 1, 99);
++			else if (k == "bBlockStained") blockStained = v != 0;
++			else if (k == "iCooldownSec") cooldownSec = std::clamp(v, 0, 3600);
++			else if (k == "bSkyrimNet") skyrimNet = v != 0;
++			else if (k == "iConfessMode") confessMode = std::clamp(v, 0, 2);
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) {
++			logger::warn("Could not save {}", kIniPath);
++			return;
++		}
++		f << "[General]\n";
++		f << "bEnabled = " << int(enabled.load()) << "\n"
++		  << "iLeakHours = " << leakHours.load() << "\n"
++		  << "iCreatureMask = " << creatureMask.load() << "\n"
++		  << "iLowHealthPct = " << lowHealthPct.load() << "\n"
++		  << "bBlockStained = " << int(blockStained.load()) << "\n"
++		  << "iCooldownSec = " << cooldownSec.load() << "\n"
++		  << "bSkyrimNet = " << int(skyrimNet.load()) << "\n"
++		  << "iConfessMode = " << confessMode.load() << "\n";
++		f << "\n[Triggers]\n";
++		for (auto* t : kTriggers) {
++			f << "b" << t->key << " = " << int(t->on.load()) << "\n"
++			  << "i" << t->key << "Pee = " << t->pee.load() << "\n"
++			  << "i" << t->key << "Poop = " << t->poop.load() << "\n";
++		}
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	logger::info("Serana's Secret loaded");
++	SS::LoadSettings();
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	return true;
++}
+diff -rN -U2 a/xmake.lua b/xmake.lua
+--- a/xmake.lua	2026-12-08 20:17:01.721997976 -0500
++++ b/xmake.lua	2026-12-08 20:17:01.723777558 -0500
+@@ -56,2 +56,17 @@
+     add_includedirs("ac", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Serana's Secret (solo Serana, usa FearWet)
++target("SeranasSecret")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "SeranasSecret",
++        author = "CorpseFarts",
++        description = "Accidents only for Serana, matching her SkyrimNet bio"
++    })
++
++    add_files("ss/**.cpp")
++    add_headerfiles("ss/**.h")
++    add_includedirs("ss", "src")
++    set_pcxxheader("src/pch.h")
