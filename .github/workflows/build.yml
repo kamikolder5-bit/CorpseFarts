@@ -50,6 +50,11 @@ jobs:
           mkdir -p serana/SKSE/Plugins
           cp build/windows/x64/releasedbg/SeranasSecret.dll serana/SKSE/Plugins/
           cp build/windows/x64/releasedbg/SeranasSecret.pdb serana/SKSE/Plugins/ || true
+          mkdir -p darkpacts/SKSE/Plugins
+          cp build/windows/x64/releasedbg/DarkPacts.dll darkpacts/SKSE/Plugins/
+          cp build/windows/x64/releasedbg/DarkPacts.pdb darkpacts/SKSE/Plugins/ || true
+          python dp/make_esp.py darkpacts/DarkPacts.esp
+          ls -la darkpacts darkpacts/SKSE/Plugins
 
       - uses: actions/upload-artifact@v4
         with:
@@ -70,3 +75,8 @@ jobs:
         with:
           name: SeranasSecret-mod
           path: serana/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DarkPacts-mod
+          path: darkpacts/
