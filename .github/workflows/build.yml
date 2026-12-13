@@ -58,6 +58,9 @@ jobs:
           mkdir -p menucam/SKSE/Plugins
           cp build/windows/x64/releasedbg/MenuCamera.dll menucam/SKSE/Plugins/
           cp build/windows/x64/releasedbg/MenuCamera.pdb menucam/SKSE/Plugins/ || true
+          mkdir -p loona/SKSE/Plugins
+          cp build/windows/x64/releasedbg/LoonaCompanion.dll loona/SKSE/Plugins/
+          cp build/windows/x64/releasedbg/LoonaCompanion.pdb loona/SKSE/Plugins/ || true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -88,3 +91,8 @@ jobs:
         with:
           name: MenuCamera-mod
           path: menucam/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LoonaCompanion-mod
+          path: loona/

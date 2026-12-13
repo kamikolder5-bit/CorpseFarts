@@ -1,0 +1,1380 @@
+diff -ruN base/lc/Menu.cpp cf/lc/Menu.cpp
+--- base/lc/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ cf/lc/Menu.cpp	2026-12-13 03:51:39.755744353 -0500
+@@ -0,0 +1,225 @@
++// Loona Companion menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	bool Check(std::atomic<bool>& a_set, const char* a_label)
++	{
++		bool v = a_set.load();
++		if (ImGui::Checkbox(a_label, &v)) {
++			a_set = v;
++			LC::SaveSettings();
++			return true;
++		}
++		return false;
++	}
++
++	void Slider(const char* a_label, std::atomic<int>& a_set, int a_min, int a_max, const char* a_fmt = "%d")
++	{
++		int v = a_set.load();
++		ImGui::SliderInt(a_label, &v, a_min, a_max, a_fmt);
++		a_set = v;
++		if (ImGui::IsItemDeactivatedAfterEdit()) {
++			LC::SaveSettings();
++		}
++	}
++
++	void Left(const char* a_what, float a_hours)
++	{
++		if (a_hours <= 0.0f) {
++			ImGui::Text("%s: ready", a_what);
++		} else if (a_hours >= 48.0f) {
++			ImGui::Text("%s: %.1f days left", a_what, a_hours / 24.0f);
++		} else {
++			ImGui::Text("%s: %.1f hours left", a_what, a_hours);
++		}
++	}
++
++	// ---- Status
++	void __stdcall RenderStatus()
++	{
++		const auto s = LC::GetStatus();
++		if (!s.loonaFound) {
++			ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "UBE_Loona_Follower.esp not found - nothing will work.");
++			return;
++		}
++		ImGui::SeparatorText("Affinity");
++		if (!LC::affinityOn) {
++			ImGui::TextDisabled("Affinity is turned off (General).");
++		}
++		const float frac = (static_cast<float>(s.affinity) + 100.0f) / 200.0f;
++		const std::string overlay = std::format("{} / 100  -  {}", s.affinity, LC::TierName(s.affinity));
++		ImGui::ProgressBar(frac, ImVec2(-1, 0), overlay.c_str());
++		ImGui::TextDisabled("-100 hostile | -25 guarded | 25 warming up | 60 loyal | 80+ tells her stories");
++		ImGui::Text("Today: +%d of %d   |   -%d of %d", s.gainedToday, LC::capGainPerDay.load(), s.lostToday, LC::capLossPerDay.load());
++		ImGui::Text("Traveling with you: %s", s.follower ? "yes" : "no");
++
++		ImGui::SeparatorText("Cooldowns");
++		ImGui::TextDisabled("In-game time; waiting and sleeping don't count, fast travel does.");
++		Left("Compliment", s.hoursLeftCompliment);
++		Left("Food / drink gift", s.hoursLeftFood);
++		Left("Two-handed weapon gift", s.hoursLeftWeapon);
++		Left("Insult", s.hoursLeftInsult);
++		Left("Called a dog / mocked looks", s.hoursLeftMock);
++		if (s.pnoFound) {
++			Left("Pee / wet orders", s.hoursLeftNeeds);
++		}
++
++		ImGui::SeparatorText("Reset");
++		static bool confirm = false;
++		ImGui::Checkbox("I'm sure##rc", &confirm);
++		ImGui::SameLine();
++		if (ImGui::Button("Reset affinity to 0") && confirm) {
++			LC::ResetAffinity();
++			confirm = false;
++		}
++	}
++
++	// ---- General
++	void __stdcall RenderGeneral()
++	{
++		ImGui::SeparatorText("Powers and perks");
++		if (Check(LC::callPower, "Give me the Call Loona power##cp")) {
++			LC::ApplyCallPower();
++		}
++		ImGui::TextDisabled("Teleports her to you and recruits her if she isn't following you.");
++		if (Check(LC::noTraps, "Loona doesn't trigger traps##nt")) {
++			LC::ApplyNoTraps();
++		}
++		ImGui::TextDisabled("Gives her the Light Foot perk (pressure plates).");
++
++		ImGui::SeparatorText("Affinity");
++		Check(LC::affinityOn, "Enable affinity##af");
++
++		ImGui::SeparatorText("Heart popups");
++		Check(LC::popups, "Show heart popups##pp");
++		Check(LC::notifications, "Also show a text notification##nf");
++		int side = LC::popupSide.load();
++		bool changed = ImGui::RadioButton("Left side##s0", &side, 0);
++		ImGui::SameLine();
++		changed |= ImGui::RadioButton("Right side##s1", &side, 1);
++		if (changed) {
++			LC::popupSide = side;
++			LC::SaveSettings();
++		}
++		Slider("Height from top##py", LC::popupY, 0, 700, "%d px");
++		Slider("Popup cooldown##pcd", LC::popupCooldownSec, 0, 120, "%d s");
++		ImGui::TextDisabled("Changes during the cooldown are added together into one popup.");
++		if (ImGui::Button("Test: up")) LC::TestPopup(0);
++		ImGui::SameLine();
++		if (ImGui::Button("Test: down")) LC::TestPopup(1);
++		ImGui::SameLine();
++		if (ImGui::Button("Test: broken")) LC::TestPopup(2);
++		ImGui::TextDisabled("Close the menu to see the test popup.");
++	}
++
++	// ---- Affinity rules
++	void __stdcall RenderRules()
++	{
++		ImGui::SeparatorText("Raises affinity");
++		Slider("Location cleared together##r1", LC::amtCleared, 0, 10, "%+d");
++		Slider("You level up while she follows##r2", LC::amtLevel, 0, 10, "%+d");
++		Slider("Compliment (SkyrimNet)##r3", LC::amtCompliment, 0, 10, "%+d");
++		Slider("Gift: food or drink##r4", LC::amtFood, 0, 10, "%+d");
++		Slider("Gift: two-handed weapon##r5", LC::amtWeapon, 0, 10, "%+d");
++		ImGui::SeparatorText("Lowers affinity");
++		Slider("You hit her##r6", LC::amtHit, -20, 0, "%+d");
++		Slider("Insult / mockery (SkyrimNet)##r7", LC::amtInsult, -20, 0, "%+d");
++		Slider("Called a dog / mocked looks (SkyrimNet)##r8", LC::amtMockLooks, -20, 0, "%+d");
++		Slider("You dismiss her##r9", LC::amtDismiss, -30, 0, "%+d");
++		Slider("Ordering what she refuses##r10", LC::amtRefuse, -10, 0, "%+d");
++		ImGui::TextDisabled("Being knocked out or dying never lowers it.");
++	}
++
++	// ---- Cooldowns & limits
++	void __stdcall RenderLimits()
++	{
++		ImGui::SeparatorText("Daily limits");
++		Slider("Max gain per day##c1", LC::capGainPerDay, 1, 20, "+%d");
++		Slider("Max loss per day##c2", LC::capLossPerDay, 1, 50, "-%d");
++		ImGui::SeparatorText("Cooldowns (in-game)");
++		Slider("Compliment##c3", LC::cdComplimentH, 0, 72, "%d hours");
++		Slider("Food or drink gift##c4", LC::cdFoodH, 0, 72, "%d hours");
++		Slider("Two-handed weapon gift##c5", LC::cdWeaponDays, 0, 60, "%d days");
++		Slider("Insult##c6", LC::cdInsultH, 0, 72, "%d hours");
++		Slider("Called a dog / mocked looks##c7", LC::cdMockLooksH, 0, 72, "%d hours");
++		Slider("Hits close together count once##c8", LC::hitMergeSec, 0, 60, "%d s (real)");
++		ImGui::TextDisabled("Waiting and sleeping don't move these clocks, so they can't be skipped.");
++	}
++
++	// ---- Needs
++	void __stdcall RenderNeeds()
++	{
++		const auto s = LC::GetStatus();
++		if (!s.pnoFound) {
++			ImGui::TextDisabled("Private Needs - Orgasm.esp not found: these options do nothing.");
++			return;
++		}
++		ImGui::TextDisabled(s.fearWetFound ? "FearWet found: wetting goes through FearWet (stain, counter, cleaning)." : "FearWet not found: wetting goes straight to PNO.");
++		Check(LC::needsOn, "Enable orders##ne");
++		Slider("Pee on request: min affinity##n1", LC::peeMinAffinity, 0, 100);
++		Slider("Wet herself on command: min affinity##n2", LC::wetMinAffinity, 0, 100);
++		Slider("Cooldown between orders##n3", LC::cdNeedsH, 0, 48, "%d hours");
++		ImGui::SeparatorText("Order her now");
++		if (ImGui::Button("Ask her to pee")) LC::OrderPee();
++		ImGui::SameLine();
++		if (ImGui::Button("Tell her to wet herself")) LC::OrderWetSelf();
++		ImGui::TextDisabled("Below the minimum she refuses (and it costs a little affinity).");
++	}
++
++	// ---- SkyrimNet
++	void __stdcall RenderSkyrimNet()
++	{
++		const auto s = LC::GetStatus();
++		if (!s.skyrimNetFound) {
++			ImGui::TextDisabled("SkyrimNet not detected.");
++		}
++		Check(LC::skyrimNet, "Send events to SkyrimNet##sn");
++		Check(LC::skyrimNetActions, "Register actions (compliment, insult, dog, pee, wet)##sa");
++		ImGui::TextDisabled("Actions are registered on the next save load.");
++		ImGui::SeparatorText("For her bio");
++		ImGui::TextWrapped("Add this line to Loona's bio so the AI knows her affinity:");
++		static char line[] = "{{ loona_affinity(npc.UUID) }}";
++		ImGui::InputText("##deco", line, sizeof(line), ImGuiInputTextFlags_ReadOnly);
++	}
++
++	// ---- Log
++	void __stdcall RenderLog()
++	{
++		const auto s = LC::GetStatus();
++		if (s.log.empty()) {
++			ImGui::TextDisabled("Nothing yet.");
++		}
++		for (auto& line : s.log) {
++			ImGui::BulletText("%s", line.c_str());
++		}
++	}
++}
++
++namespace LC
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Loona");
++		SKSEMenuFramework::AddSectionItem("Status", RenderStatus);
++		SKSEMenuFramework::AddSectionItem("General", RenderGeneral);
++		SKSEMenuFramework::AddSectionItem("Affinity Rules", RenderRules);
++		SKSEMenuFramework::AddSectionItem("Cooldowns & Limits", RenderLimits);
++		SKSEMenuFramework::AddSectionItem("Needs (PNO)", RenderNeeds);
++		SKSEMenuFramework::AddSectionItem("SkyrimNet", RenderSkyrimNet);
++		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
++		logger::info("Menu registered");
++	}
++}
+diff -ruN base/lc/Settings.h cf/lc/Settings.h
+--- base/lc/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ cf/lc/Settings.h	2026-12-13 03:49:06.295751245 -0500
+@@ -0,0 +1,79 @@
++#pragma once
++
++// Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
++#include <deque>
++
++namespace LC
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/LoonaCompanion.ini";
++
++	// ---- General
++	inline std::atomic<bool> callPower{ true };     // give the player the Call Loona power
++	inline std::atomic<bool> noTraps{ true };       // Loona doesn't trigger pressure plates
++	inline std::atomic<bool> affinityOn{ true };
++	inline std::atomic<bool> popups{ true };
++	inline std::atomic<bool> notifications{ false };  // also a text line in the corner
++	inline std::atomic<int>  popupSide{ 0 };          // 0 left, 1 right
++	inline std::atomic<int>  popupY{ 160 };           // pixels from the top
++	inline std::atomic<int>  popupCooldownSec{ 20 };  // changes in between are added together
++
++	// ---- Affinity amounts
++	inline std::atomic<int> amtCleared{ 2 };
++	inline std::atomic<int> amtLevel{ 1 };
++	inline std::atomic<int> amtCompliment{ 1 };
++	inline std::atomic<int> amtFood{ 1 };
++	inline std::atomic<int> amtWeapon{ 3 };
++	inline std::atomic<int> amtHit{ -5 };
++	inline std::atomic<int> amtInsult{ -2 };
++	inline std::atomic<int> amtMockLooks{ -3 };
++	inline std::atomic<int> amtDismiss{ -10 };
++	inline std::atomic<int> amtRefuse{ -1 };  // asking her for something she won't do yet
++
++	// ---- Cooldowns (in-game hours; waiting and sleeping don't count) and caps
++	inline std::atomic<int> cdComplimentH{ 24 };
++	inline std::atomic<int> cdFoodH{ 24 };
++	inline std::atomic<int> cdWeaponDays{ 15 };
++	inline std::atomic<int> cdInsultH{ 12 };
++	inline std::atomic<int> cdMockLooksH{ 12 };
++	inline std::atomic<int> hitMergeSec{ 10 };  // hits this close together count once (real seconds)
++	inline std::atomic<int> capGainPerDay{ 4 };
++	inline std::atomic<int> capLossPerDay{ 10 };
++
++	// ---- Needs (Private Needs - Orgasm)
++	inline std::atomic<bool> needsOn{ true };
++	inline std::atomic<int>  peeMinAffinity{ 60 };
++	inline std::atomic<int>  wetMinAffinity{ 80 };
++	inline std::atomic<int>  cdNeedsH{ 6 };
++
++	// ---- SkyrimNet
++	inline std::atomic<bool> skyrimNet{ true };
++	inline std::atomic<bool> skyrimNetActions{ true };
++
++	// ---- what the menu shows
++	struct Status
++	{
++		bool  loonaFound = false;
++		bool  pnoFound = false;
++		bool  fearWetFound = false;
++		bool  skyrimNetFound = false;
++		bool  follower = false;
++		int   affinity = 0;
++		int   gainedToday = 0;
++		int   lostToday = 0;
++		float hoursLeftCompliment = 0, hoursLeftFood = 0, hoursLeftWeapon = 0, hoursLeftInsult = 0, hoursLeftMock = 0, hoursLeftNeeds = 0;
++		std::deque<std::string> log;
++	};
++
++	Status      GetStatus();
++	const char* TierName(int a_affinity);
++	void        ResetAffinity();
++	void        ApplyNoTraps();
++	void        ApplyCallPower();
++	void        OrderPee();
++	void        OrderWetSelf();
++	void        TestPopup(int a_kind);
++
++	void LoadSettings();
++	void SaveSettings();
++	void RegisterMenu();
++}
+diff -ruN base/lc/main.cpp cf/lc/main.cpp
+--- base/lc/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ cf/lc/main.cpp	2026-12-13 03:51:08.031745778 -0500
+@@ -0,0 +1,1042 @@
++// Loona Companion: Call Loona power, no-traps toggle, affinity (with heart popups), PNO needs and SkyrimNet.
++// The esp part lives in UBE_Loona_Follower.esp: LoonaCallPower 0x80C, LoonaClaws 0x80D, LoonaClawsPerk 0x80F.
++#include <unordered_map>
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++using namespace std::chrono_literals;
++
++namespace
++{
++	constexpr auto       kLoonaFile = "UBE_Loona_Follower.esp";
++	constexpr RE::FormID kLoonaNPC = 0x805;
++	constexpr RE::FormID kLoonaRef = 0x809;
++	constexpr RE::FormID kCallSpell = 0x80C;
++	constexpr RE::FormID kLightFoot = 0x5820C;
++	constexpr RE::FormID kCurrentFollowerFaction = 0x5C84E;
++	constexpr RE::FormID kDialogueFollower = 0x750BA;
++	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
++	constexpr RE::FormID kPNOConfigQuest = 0x87C;
++	constexpr std::uint32_t kSaveID = 'LOON';
++	constexpr std::uint32_t kSaveVersion = 1;
++
++	std::recursive_mutex g_lock;
++
++	RE::TESNPC*      g_npc = nullptr;
++	RE::Actor*       g_loona = nullptr;
++	RE::SpellItem*   g_callSpell = nullptr;
++	RE::BGSPerk*     g_lightFoot = nullptr;
++	RE::TESFaction*  g_followerFaction = nullptr;
++	RE::TESQuest*    g_dialogueFollower = nullptr;
++	RE::TESQuest*    g_pnoQuest = nullptr;
++	bool             g_fearWet = false;
++	bool             g_skyrimNet = false;
++
++	// ---- saved state
++	float g_affinity = 0.0f;
++	float g_waitedHours = 0.0f;  // hours spent waiting or sleeping (they don't count)
++	int   g_day = -1;
++	int   g_gained = 0;
++	int   g_lost = 0;
++	float g_lastCompliment = -1e9f, g_lastFood = -1e9f, g_lastWeapon = -1e9f, g_lastInsult = -1e9f, g_lastMock = -1e9f, g_lastNeeds = -1e9f;
++	bool  g_wasFollower = false;
++	std::deque<std::string> g_log;
++
++	// ---- runtime only
++	float g_waitStart = -1.0f;
++	int   g_pendingPopup = 0;
++	std::chrono::steady_clock::time_point g_lastPopup{};
++	std::chrono::steady_clock::time_point g_lastHit{};
++	bool  g_followerKnown = false;
++
++	// ------------------------------------------------------------------ helpers
++	float GameHours()
++	{
++		auto cal = RE::Calendar::GetSingleton();
++		return cal ? cal->GetHoursPassed() : 0.0f;
++	}
++
++	// The anti-abuse clock: game hours minus the hours spent waiting or sleeping. Fast travel counts.
++	float Now() { return GameHours() - g_waitedHours; }
++
++	bool IsLoona(RE::Actor* a)
++	{
++		if (!a || !g_npc) {
++			return false;
++		}
++		auto base = a->GetActorBase();
++		return base == g_npc || (base && base->faceNPC == g_npc) || a == g_loona;
++	}
++
++	RE::Actor* Loona()
++	{
++		if (!g_loona && g_npc) {
++			g_loona = RE::TESDataHandler::GetSingleton()->LookupForm<RE::Actor>(kLoonaRef, kLoonaFile);
++		}
++		return g_loona;
++	}
++
++	bool IsFollower(RE::Actor* a)
++	{
++		if (!a || a->IsDead()) {
++			return false;
++		}
++		return a->IsPlayerTeammate() || (g_followerFaction && a->IsInFaction(g_followerFaction));
++	}
++
++	void AddLog(const std::string& a_text)
++	{
++		std::scoped_lock l(g_lock);
++		g_log.push_front(a_text);
++		while (g_log.size() > 30) {
++			g_log.pop_back();
++		}
++		logger::info("{}", a_text);
++	}
++
++	void Notify(const std::string& a_text)
++	{
++		RE::DebugNotification(a_text.c_str());
++	}
++
++	int Tier(float a)
++	{
++		if (a < -25.0f) return 0;
++		if (a <= 25.0f) return 1;
++		if (a <= 60.0f) return 2;
++		return 3;
++	}
++
++	// ------------------------------------------------------------------ SkyrimNet
++	void SNEvent(const char* a_type, const std::string& a_text)
++	{
++		if (!LC::skyrimNet || !g_skyrimNet) {
++			return;
++		}
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_type), RE::BSFixedString(a_text.c_str()),
++			static_cast<RE::Actor*>(Loona()), static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, cb);
++	}
++
++	void SNRegisterAction(const char* a_name, const char* a_desc, const char* a_prefix)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		const std::string elig = std::string(a_prefix) + "_IsEligible";
++		const std::string exec = std::string(a_prefix) + "_Execute";
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_name), RE::BSFixedString(a_desc),
++			RE::BSFixedString("LoonaCompanion"), RE::BSFixedString(elig.c_str()),
++			RE::BSFixedString("LoonaCompanion"), RE::BSFixedString(exec.c_str()),
++			RE::BSFixedString(""), RE::BSFixedString("PAPYRUS"), static_cast<std::int32_t>(1), RE::BSFixedString("{}"),
++			RE::BSFixedString(""), RE::BSFixedString(""));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterAction", args, cb);
++	}
++
++	void SNRegisterAll()
++	{
++		if (!g_skyrimNet || !LC::skyrimNet) {
++			return;
++		}
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("loona_affinity"), RE::BSFixedString("LoonaCompanion"), RE::BSFixedString("GetAffinity"));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterDecorator", args, cb);
++		if (!LC::skyrimNetActions) {
++			return;
++		}
++		SNRegisterAction("LoonaTakesCompliment",
++			"Loona only. Use when the player sincerely compliments Loona, praises her, thanks her or is genuinely kind to her.", "Compliment");
++		SNRegisterAction("LoonaFeelsInsulted",
++			"Loona only. Use when the player insults Loona, mocks her, belittles her or makes her feel bad on purpose.", "Insult");
++		SNRegisterAction("LoonaMockedAsDog",
++			"Loona only. Use when the player calls Loona a dog, mutt, mongrel, puppy or pet, or makes fun of how she looks.", "MockLooks");
++		SNRegisterAction("LoonaGoesToPee",
++			"Loona only. Use when the player asks Loona to go pee and she agrees: she squats down and pees on purpose.", "Pee");
++		SNRegisterAction("LoonaWetsHerself",
++			"Loona only. Use when the player tells Loona to wet herself right where she stands and she obeys, peeing in her clothes.", "WetSelf");
++		logger::info("SkyrimNet decorator and actions registered");
++	}
++
++	// ------------------------------------------------------------------ heart popups (HUD clip, like Mal0's)
++	void ShowPopup(int a_kind)  // 0 up, 1 down, 2 broken
++	{
++		static const char* kFiles[] = { "loona_heart_up.swf", "loona_heart_down.swf", "loona_heart_broken.swf" };
++		const char*        file = kFiles[std::clamp(a_kind, 0, 2)];
++		SKSE::GetTaskInterface()->AddUITask([file]() {
++			auto ui = RE::UI::GetSingleton();
++			if (!ui || !ui->IsMenuOpen(RE::HUDMenu::MENU_NAME)) {
++				return;
++			}
++			auto menu = ui->GetMenu(RE::HUDMenu::MENU_NAME);
++			auto movie = menu ? menu->uiMovie : nullptr;
++			if (!movie) {
++				return;
++			}
++			movie->Invoke("_root.LoonaHeart.removeMovieClip", nullptr, nullptr, 0);
++			RE::GFxValue root;
++			if (!movie->GetVariable(&root, "_root")) {
++				return;
++			}
++			RE::GFxValue args[2];
++			args[0] = "LoonaHeart";
++			args[1] = 7781;
++			RE::GFxValue clip;
++			root.Invoke("createEmptyMovieClip", &clip, args, 2);
++			if (!clip.IsObject()) {
++				return;
++			}
++			const auto rect = movie->GetVisibleFrameRect();
++			const double size = 96.0;
++			const double x = LC::popupSide.load() == 0 ? rect.left + 40.0 : rect.right - 40.0 - size;
++			clip.SetMember("_x", x);
++			clip.SetMember("_y", rect.top + static_cast<double>(LC::popupY.load()));
++			RE::GFxValue path(file);
++			clip.Invoke("loadMovie", nullptr, &path, 1);
++		});
++	}
++
++	// ------------------------------------------------------------------ affinity
++	void NewDayCheck()
++	{
++		const int day = static_cast<int>(std::floor(Now() / 24.0f));
++		if (day != g_day) {
++			g_day = day;
++			g_gained = 0;
++			g_lost = 0;
++		}
++	}
++
++	// Applies a change with the daily caps. Returns what really changed.
++	int Change(int a_delta, const std::string& a_reason, const char* a_snType = nullptr, const std::string& a_snText = {})
++	{
++		if (!LC::affinityOn || a_delta == 0 || !g_npc) {
++			return 0;
++		}
++		int   applied = 0;
++		float before = 0, after = 0;
++		{
++			std::scoped_lock l(g_lock);
++			NewDayCheck();
++			int d = a_delta;
++			if (d > 0) {
++				d = std::min(d, std::max(0, LC::capGainPerDay.load() - g_gained));
++			} else {
++				d = std::max(d, -std::max(0, LC::capLossPerDay.load() - g_lost));
++			}
++			before = g_affinity;
++			g_affinity = std::clamp(g_affinity + static_cast<float>(d), -100.0f, 100.0f);
++			after = g_affinity;
++			applied = static_cast<int>(after - before);
++			if (applied > 0) g_gained += applied;
++			if (applied < 0) g_lost -= applied;
++			g_pendingPopup += applied;
++		}
++		if (applied == 0) {
++			AddLog(std::format("{} ({:+d}) - daily limit reached, no change", a_reason, a_delta));
++			return 0;
++		}
++		AddLog(std::format("{} {:+d} -> {:.0f}", a_reason, applied, after));
++		if (a_snType) {
++			SNEvent(a_snType, a_snText);
++		}
++		if (Tier(before) != Tier(after)) {
++			const int t = Tier(after);
++			static const char* kText[] = {
++				"Loona has grown hostile toward the player: she resents them, snaps at them and trusts them with nothing.",
++				"Loona is guarded around the player again: sarcastic, distant, keeping her walls up.",
++				"Loona is warming up to the player: still sarcastic, but she lets a little care show now.",
++				"Loona has become loyal to the player: she trusts them, protects them and is openly (if gruffly) fond of them."
++			};
++			SNEvent("loona_affinity", kText[t]);
++		}
++		return applied;
++	}
++
++	bool CooldownDone(float& a_last, float a_hours)
++	{
++		std::scoped_lock l(g_lock);
++		return Now() - a_last >= a_hours;
++	}
++
++	void Stamp(float& a_last)
++	{
++		std::scoped_lock l(g_lock);
++		a_last = Now();
++	}
++
++	float HoursLeft(float a_last, float a_hours)
++	{
++		return std::max(0.0f, a_hours - (Now() - a_last));
++	}
++
++	void PopupTick()
++	{
++		int kind = -1;
++		{
++			std::scoped_lock l(g_lock);
++			if (g_pendingPopup == 0) {
++				return;
++			}
++			const auto now = std::chrono::steady_clock::now();
++			if (g_lastPopup.time_since_epoch().count() != 0 && now - g_lastPopup < std::chrono::seconds(LC::popupCooldownSec.load())) {
++				return;
++			}
++			const int total = g_pendingPopup;
++			g_pendingPopup = 0;
++			g_lastPopup = now;
++			kind = total > 0 ? 0 : (total <= -5 || g_affinity < -25.0f ? 2 : 1);
++			if (LC::notifications) {
++				Notify(std::format("Loona {:+d} ({:.0f})", total, g_affinity));
++			}
++		}
++		if (LC::popups && LC::affinityOn) {
++			ShowPopup(kind);
++		}
++	}
++
++	// ------------------------------------------------------------------ PNO
++	RE::VMHandle PNOHandle()
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !g_pnoQuest) {
++			return 0;
++		}
++		return vm->GetObjectHandlePolicy()->GetHandleForObject(RE::TESQuest::FORMTYPE, g_pnoQuest);
++	}
++
++	void PNOPee(RE::Actor* a)  // squats and pees on purpose
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		auto h = PNOHandle();
++		if (!vm || !h) {
++			return;
++		}
++		auto args = RE::MakeFunctionArguments(static_cast<std::int32_t>(1), static_cast<RE::TESForm*>(a), static_cast<RE::TESForm*>(nullptr));
++		vm->SendEvent(h, "OnExcreteAnimStart", args);
++	}
++
++	void PNOWetSelf(RE::Actor* a)
++	{
++		if (g_fearWet) {  // FearWet does the stain, counter and cleaning too
++			SKSE::ModCallbackEvent ev{ "FearWet_Request", "being ordered to wet herself", 1.0f, a };
++			if (auto src = SKSE::GetModCallbackEventSource()) {
++				src->SendEvent(&ev);
++			}
++			return;
++		}
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		auto h = PNOHandle();
++		if (!vm || !h) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a), static_cast<std::int32_t>(-1), -1.0f, static_cast<std::int32_t>(-1), false);
++		vm->DispatchMethodCall(h, "PNO_UtilityScript", "WetSelf", args, cb);
++	}
++
++	bool NeedsReady(int a_min)
++	{
++		auto a = Loona();
++		return LC::needsOn && g_pnoQuest && a && a->Is3DLoaded() && !a->IsDead() && !a->IsInCombat() &&
++		       static_cast<int>(g_affinity) >= a_min && CooldownDone(g_lastNeeds, static_cast<float>(LC::cdNeedsH.load()));
++	}
++
++	// ------------------------------------------------------------------ call power / perks
++	void Recruit(RE::Actor* a)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !g_dialogueFollower) {
++			return;
++		}
++		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(RE::TESQuest::FORMTYPE, g_dialogueFollower);
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(a));
++		vm->DispatchMethodCall(h, "DialogueFollowerScript", "SetFollower", args, cb);
++	}
++
++	void CallLoona()
++	{
++		auto a = Loona();
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!a || !player) {
++			return;
++		}
++		if (a->IsDead()) {
++			Notify("Loona can't come to you right now.");
++			return;
++		}
++		if (a->IsDisabled()) {
++			a->Enable(false);
++		}
++		a->MoveTo(player);
++		const bool wasFollower = IsFollower(a);
++		if (!wasFollower) {
++			Recruit(a);
++		}
++		a->EvaluatePackage();
++		AddLog(wasFollower ? "You called Loona to your side" : "You called Loona and she joined you");
++		SNEvent("loona_called", wasFollower ?
++			"The player used a magic power to pull Loona across the land; she suddenly appeared right next to them." :
++			"The player used a magic power to pull Loona across the land; she suddenly appeared next to them and is now traveling with them again.");
++	}
++
++	bool SetBasePerk(RE::TESNPC* a_npc, RE::BGSPerk* a_perk, bool a_on)
++	{
++		if (!a_npc || !a_perk) {
++			return false;
++		}
++		auto&        arr = *static_cast<RE::BGSPerkRankArray*>(a_npc);
++		std::int32_t found = -1;
++		for (std::uint32_t i = 0; i < arr.perkCount; ++i) {
++			if (arr.perks[i].perk == a_perk) {
++				found = static_cast<std::int32_t>(i);
++			}
++		}
++		if (a_on == (found >= 0)) {
++			return false;
++		}
++		const std::uint32_t count = a_on ? arr.perkCount + 1 : arr.perkCount - 1;
++		auto*               fresh = count ? RE::calloc<RE::PerkRankData>(count) : nullptr;
++		std::uint32_t       n = 0;
++		for (std::uint32_t i = 0; i < arr.perkCount; ++i) {
++			if (static_cast<std::int32_t>(i) != found) {
++				fresh[n++] = arr.perks[i];
++			}
++		}
++		if (a_on) {
++			fresh[n].perk = a_perk;
++			fresh[n].currentRank = 1;
++		}
++		auto* old = arr.perks;
++		arr.perks = fresh;
++		arr.perkCount = count;
++		if (old) {
++			RE::free(old);
++		}
++		return true;
++	}
++
++	// ------------------------------------------------------------------ events
++	class Sinks :
++		public RE::BSTEventSink<RE::TESSpellCastEvent>,
++		public RE::BSTEventSink<RE::TESHitEvent>,
++		public RE::BSTEventSink<RE::TESContainerChangedEvent>,
++		public RE::BSTEventSink<RE::MenuOpenCloseEvent>,
++		public RE::BSTEventSink<RE::LocationCleared::Event>,
++		public RE::BSTEventSink<RE::LevelIncrease::Event>
++	{
++	public:
++		static Sinks* Get()
++		{
++			static Sinks s;
++			return &s;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESSpellCastEvent* e, RE::BSTEventSource<RE::TESSpellCastEvent>*) override
++		{
++			if (e && e->object && e->object->IsPlayerRef() && g_callSpell && e->spell == g_callSpell->GetFormID()) {
++				SKSE::GetTaskInterface()->AddTask([]() { CallLoona(); });
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
++		{
++			if (!e || !e->cause || !e->target || !e->cause->IsPlayerRef()) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto a = e->target->As<RE::Actor>();
++			if (!IsLoona(a) || a->IsDead()) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			const auto now = std::chrono::steady_clock::now();
++			{
++				std::scoped_lock l(g_lock);
++				const bool merged = g_lastHit.time_since_epoch().count() != 0 && now - g_lastHit < std::chrono::seconds(LC::hitMergeSec.load());
++				g_lastHit = now;
++				if (merged) {
++					return RE::BSEventNotifyControl::kContinue;
++				}
++			}
++			SKSE::GetTaskInterface()->AddTask([]() {
++				Change(LC::amtHit.load(), "You hit her", "loona_hit", "The player hit Loona. She is hurt and angry about it.");
++			});
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* e, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
++		{
++			auto a = Loona();
++			if (!e || !a || e->oldContainer != 0x14 || e->newContainer != a->GetFormID()) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto item = RE::TESForm::LookupByID(e->baseObj);
++			if (!item) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			const std::string name = item->GetName();
++			if (auto alch = item->As<RE::AlchemyItem>(); alch && alch->IsFood()) {
++				SKSE::GetTaskInterface()->AddTask([name]() {
++					if (!CooldownDone(g_lastFood, static_cast<float>(LC::cdFoodH.load()))) {
++						AddLog("Gift (" + name + ") - she already got food or drink today");
++						return;
++					}
++					Stamp(g_lastFood);
++					Change(LC::amtFood.load(), "Gift: " + name, "loona_gift", "The player gave Loona " + name + ". She likes getting food and booze.");
++				});
++			} else if (auto w = item->As<RE::TESObjectWEAP>(); w && (w->IsTwoHandedSword() || w->IsTwoHandedAxe())) {
++				SKSE::GetTaskInterface()->AddTask([name]() {
++					if (!CooldownDone(g_lastWeapon, static_cast<float>(LC::cdWeaponDays.load()) * 24.0f)) {
++						AddLog("Gift (" + name + ") - too soon for another weapon");
++						return;
++					}
++					Stamp(g_lastWeapon);
++					Change(LC::amtWeapon.load(), "Gift: " + name, "loona_gift", "The player gave Loona a two-handed weapon, " + name + ". She loves big weapons and is pleased.");
++				});
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* e, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
++		{
++			if (!e || e->menuName != RE::SleepWaitMenu::MENU_NAME) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			std::scoped_lock l(g_lock);
++			if (e->opening) {
++				g_waitStart = GameHours();
++			} else if (g_waitStart >= 0.0f) {
++				const float waited = GameHours() - g_waitStart;
++				if (waited > 0.0f) {
++					g_waitedHours += waited;
++				}
++				g_waitStart = -1.0f;
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::LocationCleared::Event*, RE::BSTEventSource<RE::LocationCleared::Event>*) override
++		{
++			SKSE::GetTaskInterface()->AddTask([]() {
++				auto a = Loona();
++				auto player = RE::PlayerCharacter::GetSingleton();
++				if (!a || !player || !IsFollower(a) || !a->Is3DLoaded()) {
++					return;
++				}
++				auto loc = player->GetCurrentLocation();
++				const std::string where = loc && loc->GetName() && *loc->GetName() ? loc->GetName() : "a dangerous place";
++				Change(LC::amtCleared.load(), "Cleared " + where + " together", "loona_cleared", "Loona and the player cleared " + where + " together. She is proud of the fight.");
++			});
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::LevelIncrease::Event*, RE::BSTEventSource<RE::LevelIncrease::Event>*) override
++		{
++			SKSE::GetTaskInterface()->AddTask([]() {
++				auto a = Loona();
++				if (a && IsFollower(a)) {
++					Change(LC::amtLevel.load(), "You leveled up with her");
++				}
++			});
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++
++	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
++	void Tick()
++	{
++		PopupTick();
++		auto a = Loona();
++		if (!a) {
++			return;
++		}
++		const bool now = IsFollower(a);
++		bool dismissed = false;
++		{
++			std::scoped_lock l(g_lock);
++			if (!g_followerKnown) {
++				g_followerKnown = true;
++			} else if (g_wasFollower && !now && !a->IsDead()) {
++				dismissed = true;
++			}
++			g_wasFollower = now;
++		}
++		if (dismissed) {
++			Change(LC::amtDismiss.load(), "You dismissed her", "loona_dismissed", "The player sent Loona away and stopped traveling with her. She acts like she doesn't care, but it stings.");
++		}
++	}
++
++	void StartTimer()
++	{
++		std::thread([]() {
++			for (;;) {
++				std::this_thread::sleep_for(2s);
++				if (auto task = SKSE::GetTaskInterface()) {
++					task->AddTask([]() { Tick(); });
++				}
++			}
++		}).detach();
++	}
++
++	// ------------------------------------------------------------------ Papyrus natives (LoonaCompanion.pex)
++	RE::BSFixedString GetAffinity(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!IsLoona(a) || !LC::affinityOn) {
++			return "";
++		}
++		std::scoped_lock l(g_lock);
++		static const char* kText[] = {
++			"hostile: she resents the player, snaps at them and refuses anything personal",
++			"guarded: sarcastic and distant, keeps her walls up",
++			"warming: still sarcastic, but lets some care show",
++			"loyal: trusts the player, protective and openly (if gruffly) fond of them"
++		};
++		const int  v = static_cast<int>(g_affinity);
++		std::string s = std::format("Loona's affinity toward the player: {} of 100 ({}).", v, kText[Tier(g_affinity)]);
++		if (v >= 80) {
++			s += " She trusts the player enough to tell her embarrassing stories.";
++		}
++		if (LC::needsOn && g_pnoQuest) {
++			if (v >= LC::wetMinAffinity.load()) {
++				s += " She would even wet herself if the player told her to.";
++			} else if (v >= LC::peeMinAffinity.load()) {
++				s += " She would go pee if the player asked, but she refuses to wet herself on command.";
++			} else {
++				s += " She refuses any talk of peeing on command.";
++			}
++		}
++		return s;
++	}
++
++	bool Compliment_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return IsLoona(a) && LC::affinityOn && CooldownDone(g_lastCompliment, static_cast<float>(LC::cdComplimentH.load()));
++	}
++	void Compliment_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Compliment_IsEligible(nullptr, a)) return;
++		Stamp(g_lastCompliment);
++		Change(LC::amtCompliment.load(), "You complimented her");
++	}
++	bool Insult_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return IsLoona(a) && LC::affinityOn && CooldownDone(g_lastInsult, static_cast<float>(LC::cdInsultH.load()));
++	}
++	void Insult_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Insult_IsEligible(nullptr, a)) return;
++		Stamp(g_lastInsult);
++		Change(LC::amtInsult.load(), "You insulted her");
++	}
++	bool MockLooks_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return IsLoona(a) && LC::affinityOn && CooldownDone(g_lastMock, static_cast<float>(LC::cdMockLooksH.load()));
++	}
++	void MockLooks_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!MockLooks_IsEligible(nullptr, a)) return;
++		Stamp(g_lastMock);
++		Change(LC::amtMockLooks.load(), "You called her a dog / mocked her looks");
++	}
++	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::peeMinAffinity.load()); }
++	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Pee_IsEligible(nullptr, a)) return;
++		Stamp(g_lastNeeds);
++		PNOPee(a);
++		AddLog("She went to pee because you asked");
++		SNEvent("loona_pee", "The player asked Loona to go pee and she did it, squatting down on purpose.");
++	}
++	bool WetSelf_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::wetMinAffinity.load()); }
++	void WetSelf_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!WetSelf_IsEligible(nullptr, a)) return;
++		Stamp(g_lastNeeds);
++		PNOWetSelf(a);
++		AddLog("She wet herself because you told her to");
++		SNEvent("loona_wet", "The player told Loona to wet herself and she obeyed, peeing in her clothes where she stood.");
++	}
++
++	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
++	{
++		vm->RegisterFunction("GetAffinity", "LoonaCompanion", GetAffinity);
++		vm->RegisterFunction("Compliment_IsEligible", "LoonaCompanion", Compliment_IsEligible);
++		vm->RegisterFunction("Compliment_Execute", "LoonaCompanion", Compliment_Execute);
++		vm->RegisterFunction("Insult_IsEligible", "LoonaCompanion", Insult_IsEligible);
++		vm->RegisterFunction("Insult_Execute", "LoonaCompanion", Insult_Execute);
++		vm->RegisterFunction("MockLooks_IsEligible", "LoonaCompanion", MockLooks_IsEligible);
++		vm->RegisterFunction("MockLooks_Execute", "LoonaCompanion", MockLooks_Execute);
++		vm->RegisterFunction("Pee_IsEligible", "LoonaCompanion", Pee_IsEligible);
++		vm->RegisterFunction("Pee_Execute", "LoonaCompanion", Pee_Execute);
++		vm->RegisterFunction("WetSelf_IsEligible", "LoonaCompanion", WetSelf_IsEligible);
++		vm->RegisterFunction("WetSelf_Execute", "LoonaCompanion", WetSelf_Execute);
++		return true;
++	}
++
++	// ------------------------------------------------------------------ co-save
++	void WriteString(SKSE::SerializationInterface* s, const std::string& a_str)
++	{
++		const auto n = static_cast<std::uint32_t>(a_str.size());
++		s->WriteRecordData(n);
++		s->WriteRecordData(a_str.data(), n);
++	}
++
++	bool ReadString(SKSE::SerializationInterface* s, std::string& a_out)
++	{
++		std::uint32_t n = 0;
++		if (!s->ReadRecordData(n) || n > 4096) {
++			return false;
++		}
++		a_out.resize(n);
++		return n == 0 || s->ReadRecordData(a_out.data(), n);
++	}
++
++	void OnSave(SKSE::SerializationInterface* s)
++	{
++		std::scoped_lock l(g_lock);
++		if (!s->OpenRecord(kSaveID, kSaveVersion)) {
++			return;
++		}
++		for (float v : { g_affinity, g_waitedHours, g_lastCompliment, g_lastFood, g_lastWeapon, g_lastInsult, g_lastMock, g_lastNeeds }) {
++			s->WriteRecordData(v);
++		}
++		s->WriteRecordData(g_day);
++		s->WriteRecordData(g_gained);
++		s->WriteRecordData(g_lost);
++		s->WriteRecordData(static_cast<std::uint8_t>(g_wasFollower));
++		s->WriteRecordData(static_cast<std::uint32_t>(g_log.size()));
++		for (auto& line : g_log) {
++			WriteString(s, line);
++		}
++	}
++
++	void ResetState()
++	{
++		std::scoped_lock l(g_lock);
++		g_affinity = 0.0f;
++		g_waitedHours = 0.0f;
++		g_day = -1;
++		g_gained = g_lost = 0;
++		g_lastCompliment = g_lastFood = g_lastWeapon = g_lastInsult = g_lastMock = g_lastNeeds = -1e9f;
++		g_wasFollower = false;
++		g_followerKnown = false;
++		g_pendingPopup = 0;
++		g_waitStart = -1.0f;
++		g_log.clear();
++	}
++
++	void OnLoad(SKSE::SerializationInterface* s)
++	{
++		ResetState();
++		std::uint32_t type, version, length;
++		while (s->GetNextRecordInfo(type, version, length)) {
++			if (type != kSaveID || version != kSaveVersion) {
++				continue;
++			}
++			std::scoped_lock l(g_lock);
++			for (float* v : { &g_affinity, &g_waitedHours, &g_lastCompliment, &g_lastFood, &g_lastWeapon, &g_lastInsult, &g_lastMock, &g_lastNeeds }) {
++				s->ReadRecordData(*v);
++			}
++			s->ReadRecordData(g_day);
++			s->ReadRecordData(g_gained);
++			s->ReadRecordData(g_lost);
++			std::uint8_t wf = 0;
++			s->ReadRecordData(wf);
++			g_wasFollower = wf != 0;
++			g_followerKnown = true;
++			std::uint32_t n = 0;
++			s->ReadRecordData(n);
++			for (std::uint32_t i = 0; i < n && i < 30; ++i) {
++				std::string line;
++				if (!ReadString(s, line)) {
++					break;
++				}
++				g_log.push_back(line);
++			}
++		}
++	}
++
++	void OnRevert(SKSE::SerializationInterface*) { ResetState(); }
++
++	// ------------------------------------------------------------------ startup
++	void OnDataLoaded()
++	{
++		auto dh = RE::TESDataHandler::GetSingleton();
++		g_npc = dh->LookupForm<RE::TESNPC>(kLoonaNPC, kLoonaFile);
++		g_loona = dh->LookupForm<RE::Actor>(kLoonaRef, kLoonaFile);
++		g_callSpell = dh->LookupForm<RE::SpellItem>(kCallSpell, kLoonaFile);
++		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
++		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
++		g_dialogueFollower = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
++		g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
++		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr;
++		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++		logger::info("Loona: npc {} ref {} power {} | Light Foot {} | PNO {} | FearWet {} | SkyrimNet {}",
++			g_npc != nullptr, g_loona != nullptr, g_callSpell != nullptr, g_lightFoot != nullptr, g_pnoQuest != nullptr, g_fearWet, g_skyrimNet);
++
++		if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
++			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
++			holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
++			holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
++		}
++		if (auto ui = RE::UI::GetSingleton()) {
++			ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
++		}
++		if (auto src = RE::LocationCleared::GetEventSource()) {
++			src->AddEventSink(Sinks::Get());
++		}
++		if (auto src = RE::LevelIncrease::GetEventSource()) {
++			src->AddEventSink(Sinks::Get());
++		}
++		LC::ApplyNoTraps();
++		StartTimer();
++		LC::RegisterMenu();
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		switch (m->type) {
++		case SKSE::MessagingInterface::kDataLoaded:
++			OnDataLoaded();
++			break;
++		case SKSE::MessagingInterface::kPostLoadGame:
++		case SKSE::MessagingInterface::kNewGame:
++			g_loona = nullptr;  // looked up again (same ref, just to be safe)
++			LC::ApplyCallPower();
++			LC::ApplyNoTraps();
++			SNRegisterAll();
++			break;
++		default:
++			break;
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) {
++			return;
++		}
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "LoonaCompanion.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		const auto b = s.find_first_not_of(" \t\r\n");
++		const auto e = s.find_last_not_of(" \t\r\n");
++		return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
++	}
++
++	struct IntSetting
++	{
++		const char*       key;
++		std::atomic<int>* value;
++		int               lo, hi;
++	};
++	struct BoolSetting
++	{
++		const char*        key;
++		std::atomic<bool>* value;
++	};
++	const IntSetting kInts[] = {
++		{ "iPopupSide", &LC::popupSide, 0, 1 }, { "iPopupY", &LC::popupY, 0, 1000 }, { "iPopupCooldownSec", &LC::popupCooldownSec, 0, 600 },
++		{ "iCleared", &LC::amtCleared, 0, 20 }, { "iLevel", &LC::amtLevel, 0, 20 }, { "iCompliment", &LC::amtCompliment, 0, 20 },
++		{ "iFood", &LC::amtFood, 0, 20 }, { "iWeapon", &LC::amtWeapon, 0, 20 }, { "iHit", &LC::amtHit, -50, 0 },
++		{ "iInsult", &LC::amtInsult, -50, 0 }, { "iMockLooks", &LC::amtMockLooks, -50, 0 }, { "iDismiss", &LC::amtDismiss, -50, 0 },
++		{ "iRefuse", &LC::amtRefuse, -20, 0 },
++		{ "iComplimentHours", &LC::cdComplimentH, 0, 720 }, { "iFoodHours", &LC::cdFoodH, 0, 720 }, { "iWeaponDays", &LC::cdWeaponDays, 0, 90 },
++		{ "iInsultHours", &LC::cdInsultH, 0, 720 }, { "iMockLooksHours", &LC::cdMockLooksH, 0, 720 }, { "iHitMergeSec", &LC::hitMergeSec, 0, 120 },
++		{ "iGainCapPerDay", &LC::capGainPerDay, 1, 100 }, { "iLossCapPerDay", &LC::capLossPerDay, 1, 100 },
++		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 },
++	};
++	const BoolSetting kBools[] = {
++		{ "bCallPower", &LC::callPower }, { "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
++		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions },
++	};
++}
++
++namespace LC
++{
++	const char* TierName(int a)
++	{
++		static const char* kNames[] = { "Hostile", "Guarded", "Warming up", "Loyal" };
++		return kNames[Tier(static_cast<float>(a))];
++	}
++
++	Status GetStatus()
++	{
++		std::scoped_lock l(g_lock);
++		Status s;
++		s.loonaFound = g_npc != nullptr;
++		s.pnoFound = g_pnoQuest != nullptr;
++		s.fearWetFound = g_fearWet;
++		s.skyrimNetFound = g_skyrimNet;
++		s.follower = g_wasFollower;
++		s.affinity = static_cast<int>(g_affinity);
++		const int day = static_cast<int>(std::floor(Now() / 24.0f));
++		s.gainedToday = day == g_day ? g_gained : 0;
++		s.lostToday = day == g_day ? g_lost : 0;
++		s.hoursLeftCompliment = HoursLeft(g_lastCompliment, static_cast<float>(cdComplimentH.load()));
++		s.hoursLeftFood = HoursLeft(g_lastFood, static_cast<float>(cdFoodH.load()));
++		s.hoursLeftWeapon = HoursLeft(g_lastWeapon, static_cast<float>(cdWeaponDays.load()) * 24.0f);
++		s.hoursLeftInsult = HoursLeft(g_lastInsult, static_cast<float>(cdInsultH.load()));
++		s.hoursLeftMock = HoursLeft(g_lastMock, static_cast<float>(cdMockLooksH.load()));
++		s.hoursLeftNeeds = HoursLeft(g_lastNeeds, static_cast<float>(cdNeedsH.load()));
++		s.log = g_log;
++		return s;
++	}
++
++	void ResetAffinity()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			{
++				std::scoped_lock l(g_lock);
++				g_affinity = 0.0f;
++				g_gained = g_lost = 0;
++				g_lastCompliment = g_lastFood = g_lastWeapon = g_lastInsult = g_lastMock = g_lastNeeds = -1e9f;
++			}
++			AddLog("Affinity reset to 0");
++		});
++	}
++
++	void ApplyNoTraps()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			if (SetBasePerk(g_npc, g_lightFoot, noTraps.load())) {
++				if (auto a = Loona(); a && a->Is3DLoaded()) {
++					a->ApplyPerksFromBase();
++				}
++				logger::info("No traps: {}", noTraps.load());
++			}
++		});
++	}
++
++	void ApplyCallPower()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto player = RE::PlayerCharacter::GetSingleton();
++			if (!player || !g_callSpell) {
++				return;
++			}
++			if (callPower && !player->HasSpell(g_callSpell)) {
++				player->AddSpell(g_callSpell);
++			} else if (!callPower && player->HasSpell(g_callSpell)) {
++				player->RemoveSpell(g_callSpell);
++			}
++		});
++	}
++
++	void OrderPee()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto a = Loona();
++			if (!a || !g_pnoQuest || !a->Is3DLoaded()) {
++				Notify("Loona isn't here.");
++				return;
++			}
++			if (static_cast<int>(g_affinity) < peeMinAffinity.load()) {
++				Notify("Loona: \"Pfft. Not happening.\"");
++				Change(amtRefuse.load(), "Asked her to pee - she refused");
++				return;
++			}
++			if (!NeedsReady(peeMinAffinity.load())) {
++				Notify("Loona: \"I just went. Give it a while.\"");
++				return;
++			}
++			Pee_Execute(nullptr, a);
++		});
++	}
++
++	void OrderWetSelf()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto a = Loona();
++			if (!a || !g_pnoQuest || !a->Is3DLoaded()) {
++				Notify("Loona isn't here.");
++				return;
++			}
++			if (static_cast<int>(g_affinity) < wetMinAffinity.load()) {
++				Notify("Loona: \"Excuse me?! Hell no.\"");
++				Change(amtRefuse.load(), "Told her to wet herself - she refused");
++				return;
++			}
++			if (!NeedsReady(wetMinAffinity.load())) {
++				Notify("Loona: \"I just went. Give it a while.\"");
++				return;
++			}
++			WetSelf_Execute(nullptr, a);
++		});
++	}
++
++	void TestPopup(int a_kind) { ShowPopup(a_kind); }
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) {
++				continue;
++			}
++			const auto k = Trim(line.substr(0, eq));
++			int        v = 0;
++			try {
++				v = std::stoi(Trim(line.substr(eq + 1)));
++			} catch (...) {
++				continue;
++			}
++			for (auto& s : kInts) {
++				if (k == s.key) *s.value = std::clamp(v, s.lo, s.hi);
++			}
++			for (auto& s : kBools) {
++				if (k == s.key) *s.value = v != 0;
++			}
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) {
++			logger::warn("Could not save {}", kIniPath);
++			return;
++		}
++		f << "[Loona Companion]\n";
++		for (auto& s : kBools) f << s.key << " = " << int(s.value->load()) << "\n";
++		for (auto& s : kInts) f << s.key << " = " << s.value->load() << "\n";
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	logger::info("Loona Companion loaded");
++	LC::LoadSettings();
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	SKSE::GetPapyrusInterface()->Register(RegisterNatives);
++	auto ser = SKSE::GetSerializationInterface();
++	ser->SetUniqueID(kSaveID);
++	ser->SetSaveCallback(OnSave);
++	ser->SetLoadCallback(OnLoad);
++	ser->SetRevertCallback(OnRevert);
++	return true;
++}
+diff -ruN base/xmake.lua cf/xmake.lua
+--- base/xmake.lua	2026-12-13 03:51:48.129513806 -0500
++++ cf/xmake.lua	2026-12-13 03:51:48.067743980 -0500
+@@ -100,3 +100,18 @@
+     add_headerfiles("mc/**.h")
+     add_includedirs("mc", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Loona Companion (call power, no traps, affinity, PNO orders, SkyrimNet)
++target("LoonaCompanion")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "LoonaCompanion",
++        author = "CorpseFarts",
++        description = "Loona follower: call power, no traps, affinity with heart popups, SkyrimNet"
++    })
++
++    add_files("lc/**.cpp")
++    add_headerfiles("lc/**.h")
++    add_includedirs("lc", "src")
++    set_pcxxheader("src/pch.h")
