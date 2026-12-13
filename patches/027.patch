@@ -1,0 +1,12 @@
+diff -ruN base_now/lc/Menu.cpp cf/lc/Menu.cpp
+--- base_now/lc/Menu.cpp	2026-12-13 05:19:25.200672522 -0500
++++ cf/lc/Menu.cpp	2026-12-13 05:19:25.130667597 -0500
+@@ -186,7 +186,7 @@
+ 		ImGui::TextDisabled("Actions are registered on the next save load.");
+ 		ImGui::SeparatorText("For her bio");
+ 		ImGui::TextWrapped("Add this line to Loona's bio so the AI knows her affinity:");
+-		static char line[] = "{{ loona_affinity(npc.UUID) }}";
++		static char line[] = "{{ loona_affinity(actorUUID) }}";
+ 		ImGui::InputText("##deco", line, sizeof(line), ImGuiInputTextFlags_ReadOnly);
+ 	}
+ 
