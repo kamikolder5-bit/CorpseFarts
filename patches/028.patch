@@ -1,0 +1,170 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-13 05:22:10.751855092 -0500
++++ cf/lc/main.cpp	2026-12-13 05:21:59.857726679 -0500
+@@ -109,19 +109,22 @@
+ 	}
+ 
+ 	// ------------------------------------------------------------------ SkyrimNet
+-	void SNEvent(const char* a_type, const std::string& a_text)
++	// Tells SkyrimNet through an SKSE mod event ("LoonaCompanion_Event", str_arg = kind, num_arg = affinity).
++	// The trigger YAMLs in SKSE/Plugins/SkyrimNet/config/triggers turn these into reactions.
++	void SNEvent(const char* a_kind, const std::string& a_text = {})
+ 	{
+ 		if (!LC::skyrimNet || !g_skyrimNet) {
+ 			return;
+ 		}
+-		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+-		if (!vm) {
++		auto a = Loona();
++		if (!a) {
+ 			return;
+ 		}
+-		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
+-		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_type), RE::BSFixedString(a_text.c_str()),
+-			static_cast<RE::Actor*>(Loona()), static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
+-		vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, cb);
++		SKSE::ModCallbackEvent ev{ "LoonaCompanion_Event", a_kind, g_affinity, a };
++		if (auto src = SKSE::GetModCallbackEventSource()) {
++			src->SendEvent(&ev);
++		}
++		logger::info("SkyrimNet event: {} {}", a_kind, a_text);
+ 	}
+ 
+ 	void SNRegisterAction(const char* a_name, const char* a_desc, const char* a_prefix)
+@@ -259,7 +262,8 @@
+ 				"Loona is warming up to the player: still sarcastic, but she lets a little care show now.",
+ 				"Loona has become loyal to the player: she trusts them, protects them and is openly (if gruffly) fond of them."
+ 			};
+-			SNEvent("loona_affinity", kText[t]);
++			static const char* kKinds[] = { "tier_hostile", "tier_guarded", "tier_warming", "tier_loyal" };
++			SNEvent(kKinds[t], kText[t]);
+ 		}
+ 		return applied;
+ 	}
+@@ -387,7 +391,7 @@
+ 		}
+ 		a->EvaluatePackage();
+ 		AddLog(wasFollower ? "You called Loona to your side" : "You called Loona and she joined you");
+-		SNEvent("loona_called", wasFollower ?
++		SNEvent(wasFollower ? "called" : "called_recruited", wasFollower ?
+ 			"The player used a magic power to pull Loona across the land; she suddenly appeared right next to them." :
+ 			"The player used a magic power to pull Loona across the land; she suddenly appeared next to them and is now traveling with them again.");
+ 	}
+@@ -471,7 +475,7 @@
+ 				}
+ 			}
+ 			SKSE::GetTaskInterface()->AddTask([]() {
+-				Change(LC::amtHit.load(), "You hit her", "loona_hit", "The player hit Loona. She is hurt and angry about it.");
++				Change(LC::amtHit.load(), "You hit her", "hit", "The player hit Loona. She is hurt and angry about it.");
+ 			});
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+@@ -494,7 +498,7 @@
+ 						return;
+ 					}
+ 					Stamp(g_lastFood);
+-					Change(LC::amtFood.load(), "Gift: " + name, "loona_gift", "The player gave Loona " + name + ". She likes getting food and booze.");
++					Change(LC::amtFood.load(), "Gift: " + name, "gift_food", "The player gave Loona " + name + ". She likes getting food and booze.");
+ 				});
+ 			} else if (auto w = item->As<RE::TESObjectWEAP>(); w && (w->IsTwoHandedSword() || w->IsTwoHandedAxe())) {
+ 				SKSE::GetTaskInterface()->AddTask([name]() {
+@@ -503,7 +507,7 @@
+ 						return;
+ 					}
+ 					Stamp(g_lastWeapon);
+-					Change(LC::amtWeapon.load(), "Gift: " + name, "loona_gift", "The player gave Loona a two-handed weapon, " + name + ". She loves big weapons and is pleased.");
++					Change(LC::amtWeapon.load(), "Gift: " + name, "gift_weapon", "The player gave Loona a two-handed weapon, " + name + ". She loves big weapons and is pleased.");
+ 				});
+ 			}
+ 			return RE::BSEventNotifyControl::kContinue;
+@@ -537,7 +541,7 @@
+ 				}
+ 				auto loc = player->GetCurrentLocation();
+ 				const std::string where = loc && loc->GetName() && *loc->GetName() ? loc->GetName() : "a dangerous place";
+-				Change(LC::amtCleared.load(), "Cleared " + where + " together", "loona_cleared", "Loona and the player cleared " + where + " together. She is proud of the fight.");
++				Change(LC::amtCleared.load(), "Cleared " + where + " together", "cleared", "Loona and the player cleared " + where + " together. She is proud of the fight.");
+ 			});
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+@@ -574,7 +578,7 @@
+ 			g_wasFollower = now;
+ 		}
+ 		if (dismissed) {
+-			Change(LC::amtDismiss.load(), "You dismissed her", "loona_dismissed", "The player sent Loona away and stopped traveling with her. She acts like she doesn't care, but it stings.");
++			Change(LC::amtDismiss.load(), "You dismissed her", "dismissed", "The player sent Loona away and stopped traveling with her. She acts like she doesn't care, but it stings.");
+ 		}
+ 	}
+ 
+@@ -651,22 +655,34 @@
+ 		Change(LC::amtMockLooks.load(), "You called her a dog / mocked her looks");
+ 	}
+ 	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::peeMinAffinity.load()); }
+-	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void DoPee(RE::Actor* a, bool a_fromMenu)
+ 	{
+-		if (!Pee_IsEligible(nullptr, a)) return;
+ 		Stamp(g_lastNeeds);
+ 		PNOPee(a);
+ 		AddLog("She went to pee because you asked");
+-		SNEvent("loona_pee", "The player asked Loona to go pee and she did it, squatting down on purpose.");
++		if (a_fromMenu) {
++			SNEvent("ordered_pee", "The player asked Loona to go pee and she did it.");
++		}
++	}
++	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Pee_IsEligible(nullptr, a)) return;
++		DoPee(a, false);
+ 	}
+ 	bool WetSelf_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::wetMinAffinity.load()); }
+-	void WetSelf_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void DoWet(RE::Actor* a, bool a_fromMenu)
+ 	{
+-		if (!WetSelf_IsEligible(nullptr, a)) return;
+ 		Stamp(g_lastNeeds);
+ 		PNOWetSelf(a);
+ 		AddLog("She wet herself because you told her to");
+-		SNEvent("loona_wet", "The player told Loona to wet herself and she obeyed, peeing in her clothes where she stood.");
++		if (a_fromMenu) {
++			SNEvent("ordered_wet", "The player told Loona to wet herself and she obeyed.");
++		}
++	}
++	void WetSelf_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!WetSelf_IsEligible(nullptr, a)) return;
++		DoWet(a, false);
+ 	}
+ 
+ 	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
+@@ -954,13 +970,14 @@
+ 			if (static_cast<int>(g_affinity) < peeMinAffinity.load()) {
+ 				Notify("Loona: \"Pfft. Not happening.\"");
+ 				Change(amtRefuse.load(), "Asked her to pee - she refused");
++				SNEvent("refused_pee");
+ 				return;
+ 			}
+ 			if (!NeedsReady(peeMinAffinity.load())) {
+ 				Notify("Loona: \"I just went. Give it a while.\"");
+ 				return;
+ 			}
+-			Pee_Execute(nullptr, a);
++			DoPee(a, true);
+ 		});
+ 	}
+ 
+@@ -975,13 +992,14 @@
+ 			if (static_cast<int>(g_affinity) < wetMinAffinity.load()) {
+ 				Notify("Loona: \"Excuse me?! Hell no.\"");
+ 				Change(amtRefuse.load(), "Told her to wet herself - she refused");
++				SNEvent("refused_wet");
+ 				return;
+ 			}
+ 			if (!NeedsReady(wetMinAffinity.load())) {
+ 				Notify("Loona: \"I just went. Give it a while.\"");
+ 				return;
+ 			}
+-			WetSelf_Execute(nullptr, a);
++			DoWet(a, true);
+ 		});
+ 	}
+ 
