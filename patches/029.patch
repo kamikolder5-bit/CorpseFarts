@@ -1,0 +1,167 @@
+diff -ruN base_now/lc/Menu.cpp cf/lc/Menu.cpp
+--- base_now/lc/Menu.cpp	2026-12-13 06:07:43.603130194 -0500
++++ cf/lc/Menu.cpp	2026-12-13 06:07:33.824923589 -0500
+@@ -86,10 +86,20 @@
+ 	void __stdcall RenderGeneral()
+ 	{
+ 		ImGui::SeparatorText("Powers and perks");
+-		if (Check(LC::callPower, "Give me the Call Loona power##cp")) {
++		ImGui::Text("Call Loona power:");
++		int mode = LC::callPowerMode.load();
++		bool pm = ImGui::RadioButton("Always##pm0", &mode, 0);
++		ImGui::SameLine();
++		pm |= ImGui::RadioButton("After she first joins you##pm1", &mode, 1);
++		ImGui::SameLine();
++		pm |= ImGui::RadioButton("Never##pm2", &mode, 2);
++		if (pm) {
++			LC::callPowerMode = mode;
++			LC::SaveSettings();
+ 			LC::ApplyCallPower();
+ 		}
+ 		ImGui::TextDisabled("Teleports her to you and recruits her if she isn't following you.");
++		ImGui::TextDisabled(LC::GetStatus().powerUnlocked ? "Unlocked: she has joined you before." : "Locked: rescue her at Gallows Rock and recruit her first.");
+ 		if (Check(LC::noTraps, "Loona doesn't trigger traps##nt")) {
+ 			LC::ApplyNoTraps();
+ 		}
+diff -ruN base_now/lc/Settings.h cf/lc/Settings.h
+--- base_now/lc/Settings.h	2026-12-13 06:07:43.601459226 -0500
++++ cf/lc/Settings.h	2026-12-13 06:07:33.823162909 -0500
+@@ -8,7 +8,7 @@
+ 	inline constexpr auto kIniPath = "Data/SKSE/Plugins/LoonaCompanion.ini";
+ 
+ 	// ---- General
+-	inline std::atomic<bool> callPower{ true };     // give the player the Call Loona power
++	inline std::atomic<int>  callPowerMode{ 1 };    // Call Loona power: 0 always, 1 after she first joins you, 2 never
+ 	inline std::atomic<bool> noTraps{ true };       // Loona doesn't trigger pressure plates
+ 	inline std::atomic<bool> affinityOn{ true };
+ 	inline std::atomic<bool> popups{ true };
+@@ -57,6 +57,7 @@
+ 		bool  fearWetFound = false;
+ 		bool  skyrimNetFound = false;
+ 		bool  follower = false;
++		bool  powerUnlocked = false;
+ 		int   affinity = 0;
+ 		int   gainedToday = 0;
+ 		int   lostToday = 0;
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-13 06:07:43.605461207 -0500
++++ cf/lc/main.cpp	2026-12-13 06:07:33.824410419 -0500
+@@ -19,7 +19,7 @@
+ 	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
+ 	constexpr RE::FormID kPNOConfigQuest = 0x87C;
+ 	constexpr std::uint32_t kSaveID = 'LOON';
+-	constexpr std::uint32_t kSaveVersion = 1;
++	constexpr std::uint32_t kSaveVersion = 2;
+ 
+ 	std::recursive_mutex g_lock;
+ 
+@@ -41,6 +41,7 @@
+ 	int   g_lost = 0;
+ 	float g_lastCompliment = -1e9f, g_lastFood = -1e9f, g_lastWeapon = -1e9f, g_lastInsult = -1e9f, g_lastMock = -1e9f, g_lastNeeds = -1e9f;
+ 	bool  g_wasFollower = false;
++	bool  g_powerUnlocked = false;  // she has joined you at least once
+ 	std::deque<std::string> g_log;
+ 
+ 	// ---- runtime only
+@@ -577,6 +578,22 @@
+ 			}
+ 			g_wasFollower = now;
+ 		}
++		bool unlockedNow = false;
++		{
++			std::scoped_lock l(g_lock);
++			if (now && !g_powerUnlocked) {
++				g_powerUnlocked = true;
++				unlockedNow = true;
++			}
++		}
++		if (unlockedNow) {
++			AddLog("Loona joined you: Call Loona unlocked");
++			if (LC::callPowerMode.load() == 1) {
++				Notify("Learned: Call Loona");
++			}
++			LC::ApplyCallPower();
++			SNEvent("power_unlocked", "Loona joined the player for the first time; a bond now lets the player call her to their side.");
++		}
+ 		if (dismissed) {
+ 			Change(LC::amtDismiss.load(), "You dismissed her", "dismissed", "The player sent Loona away and stopped traveling with her. She acts like she doesn't care, but it stings.");
+ 		}
+@@ -732,6 +749,7 @@
+ 		s->WriteRecordData(g_gained);
+ 		s->WriteRecordData(g_lost);
+ 		s->WriteRecordData(static_cast<std::uint8_t>(g_wasFollower));
++		s->WriteRecordData(static_cast<std::uint8_t>(g_powerUnlocked));
+ 		s->WriteRecordData(static_cast<std::uint32_t>(g_log.size()));
+ 		for (auto& line : g_log) {
+ 			WriteString(s, line);
+@@ -747,6 +765,7 @@
+ 		g_gained = g_lost = 0;
+ 		g_lastCompliment = g_lastFood = g_lastWeapon = g_lastInsult = g_lastMock = g_lastNeeds = -1e9f;
+ 		g_wasFollower = false;
++		g_powerUnlocked = false;
+ 		g_followerKnown = false;
+ 		g_pendingPopup = 0;
+ 		g_waitStart = -1.0f;
+@@ -758,7 +777,7 @@
+ 		ResetState();
+ 		std::uint32_t type, version, length;
+ 		while (s->GetNextRecordInfo(type, version, length)) {
+-			if (type != kSaveID || version != kSaveVersion) {
++			if (type != kSaveID || version < 1 || version > kSaveVersion) {
+ 				continue;
+ 			}
+ 			std::scoped_lock l(g_lock);
+@@ -772,6 +791,13 @@
+ 			s->ReadRecordData(wf);
+ 			g_wasFollower = wf != 0;
+ 			g_followerKnown = true;
++			if (version >= 2) {
++				std::uint8_t pu = 0;
++				s->ReadRecordData(pu);
++				g_powerUnlocked = pu != 0;
++			} else {
++				g_powerUnlocked = g_wasFollower;  // older save: unlocked if she was already with you
++			}
+ 			std::uint32_t n = 0;
+ 			s->ReadRecordData(n);
+ 			for (std::uint32_t i = 0; i < n && i < 30; ++i) {
+@@ -872,7 +898,7 @@
+ 		std::atomic<bool>* value;
+ 	};
+ 	const IntSetting kInts[] = {
+-		{ "iPopupSide", &LC::popupSide, 0, 1 }, { "iPopupY", &LC::popupY, 0, 1000 }, { "iPopupCooldownSec", &LC::popupCooldownSec, 0, 600 },
++		{ "iCallPowerMode", &LC::callPowerMode, 0, 2 }, { "iPopupSide", &LC::popupSide, 0, 1 }, { "iPopupY", &LC::popupY, 0, 1000 }, { "iPopupCooldownSec", &LC::popupCooldownSec, 0, 600 },
+ 		{ "iCleared", &LC::amtCleared, 0, 20 }, { "iLevel", &LC::amtLevel, 0, 20 }, { "iCompliment", &LC::amtCompliment, 0, 20 },
+ 		{ "iFood", &LC::amtFood, 0, 20 }, { "iWeapon", &LC::amtWeapon, 0, 20 }, { "iHit", &LC::amtHit, -50, 0 },
+ 		{ "iInsult", &LC::amtInsult, -50, 0 }, { "iMockLooks", &LC::amtMockLooks, -50, 0 }, { "iDismiss", &LC::amtDismiss, -50, 0 },
+@@ -883,7 +909,7 @@
+ 		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 },
+ 	};
+ 	const BoolSetting kBools[] = {
+-		{ "bCallPower", &LC::callPower }, { "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
++		{ "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
+ 		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions },
+ 	};
+ }
+@@ -905,6 +931,7 @@
+ 		s.fearWetFound = g_fearWet;
+ 		s.skyrimNetFound = g_skyrimNet;
+ 		s.follower = g_wasFollower;
++		s.powerUnlocked = g_powerUnlocked;
+ 		s.affinity = static_cast<int>(g_affinity);
+ 		const int day = static_cast<int>(std::floor(Now() / 24.0f));
+ 		s.gainedToday = day == g_day ? g_gained : 0;
+@@ -951,9 +978,11 @@
+ 			if (!player || !g_callSpell) {
+ 				return;
+ 			}
+-			if (callPower && !player->HasSpell(g_callSpell)) {
++			const int  mode = callPowerMode.load();
++			const bool want = mode == 0 || (mode == 1 && g_powerUnlocked);
++			if (want && !player->HasSpell(g_callSpell)) {
+ 				player->AddSpell(g_callSpell);
+-			} else if (!callPower && player->HasSpell(g_callSpell)) {
++			} else if (!want && player->HasSpell(g_callSpell)) {
+ 				player->RemoveSpell(g_callSpell);
+ 			}
+ 		});
