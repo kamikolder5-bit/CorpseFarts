@@ -1,0 +1,23 @@
+diff -ruN base_now/fbr/main.cpp cf/fbr/main.cpp
+--- base_now/fbr/main.cpp	2026-12-13 16:54:37.522013136 -0500
++++ cf/fbr/main.cpp	2026-12-13 16:53:56.608956184 -0500
+@@ -269,8 +269,8 @@
+ 		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+ 		if (!vm) return;
+ 		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
+-		auto args = RE::MakeFunctionArguments(RE::BSFixedString(text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
+-		vm->DispatchStaticCall("SkyrimNetApi", "RegisterPersistentEvent", args, cb);
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("fear_body_reaction"), RE::BSFixedString(text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, cb);
+ 	}
+ 
+ 	// mod event kept as "FearWet_Accident" so Accident Counter keeps working; also for YAML triggers
+@@ -298,7 +298,7 @@
+ 	{
+ 		auto race = a ? a->GetRace() : nullptr;
+ 		if (!race) return false;
+-		if (auto f = race->GetFile(0); f && Lower(f->GetFilename()).find("ube") != std::string::npos) return true;
++		if (auto f = race->GetFile(0); f && Lower(std::string(f->GetFilename())).find("ube") != std::string::npos) return true;
+ 		const char* ed = race->GetFormEditorID();
+ 		return ed && Lower(ed).find("ube") != std::string::npos;
+ 	}
