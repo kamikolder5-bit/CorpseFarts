@@ -1,0 +1,2312 @@
+diff -ruN base_now/fbr/Menu.cpp cf/fbr/Menu.cpp
+--- base_now/fbr/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ cf/fbr/Menu.cpp	2026-12-13 16:32:06.041748264 -0500
+@@ -0,0 +1,334 @@
++// Fear Body Reactions menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	void Save() { FBR::SaveSettings(); }
++
++	bool Check(std::atomic<bool>& a, const char* label)
++	{
++		bool v = a.load();
++		if (ImGui::Checkbox(label, &v)) {
++			a = v;
++			Save();
++			return true;
++		}
++		return false;
++	}
++
++	void Slider(const char* label, std::atomic<int>& a, int lo, int hi, const char* fmt = "%d")
++	{
++		int v = a.load();
++		ImGui::SliderInt(label, &v, lo, hi, fmt);
++		a = v;
++		if (ImGui::IsItemDeactivatedAfterEdit()) Save();
++	}
++
++	// one trigger: enable + the percentages it uses
++	void TriggerUi(FBR::Trigger& t, bool pee, bool poop, bool soil, bool fart)
++	{
++		ImGui::PushID(t.key);
++		Check(t.on, std::format("Enable##{}", t.key).c_str());
++		if (t.on) {
++			ImGui::Indent();
++			if (pee) Slider("Pee (PNO wet self)", t.pee, 0, 100, "%d%%");
++			if (poop) Slider("Poop (PNO poop + farts + stain)", t.poop, 0, 100, "%d%%");
++			if (soil) Slider("Soil (short fart + stain)", t.soil, 0, 100, "%d%%");
++			if (fart) Slider("Fart (short fart only)", t.fart, 0, 100, "%d%%");
++			ImGui::Unindent();
++		}
++		ImGui::PopID();
++	}
++
++	// ---------------------------------------------------------------- General
++	void __stdcall RenderGeneral()
++	{
++		const auto s = FBR::GetStatus();
++		ImGui::SeparatorText("Status");
++		ImGui::Text("Private Needs - Orgasm: %s", s.pno ? "found" : "NOT FOUND (pee/poop won't work)");
++		ImGui::Text("Dirt and Blood: %s   |   SkyrimNet: %s", s.dnb ? "found" : "not found", s.net ? "found" : "not found");
++		ImGui::Text("Diapers ([Predator] ABDL Time): %s", s.diapers ? "found" : "not found");
++		ImGui::Text("Stain textures: 3BA %d, UBE %d   |   Fart sounds: %d", s.textures3BA, s.texturesUBE, s.sounds);
++		ImGui::TextDisabled("Women only. Men (and a male player) and children are never affected.");
++
++		ImGui::SeparatorText("General");
++		Check(FBR::enabled, "Enable Fear Body Reactions##en");
++		Slider("Cooldown between accidents (same woman)##cd", FBR::cooldownSec, 0, 900, "%d s");
++		Slider("Fart volume##vol", FBR::fartVolume, 0, 200, "%d%%");
++	}
++
++	// ---------------------------------------------------------------- Who
++	char g_search[64] = "";
++	char g_searchBl[64] = "";
++
++	void ListUi(int list, const char* empty)
++	{
++		const auto l = FBR::GetList(list);
++		if (l.empty()) ImGui::TextDisabled("%s", empty);
++		for (std::size_t i = 0; i < l.size(); ++i) {
++			ImGui::PushID(list * 10000 + static_cast<int>(i));
++			if (ImGui::SmallButton("Remove")) {
++				FBR::RemoveFromList(list, i);
++				ImGui::PopID();
++				break;
++			}
++			ImGui::SameLine();
++			ImGui::Text("%s  (%s)", l[i].name.c_str(), l[i].file.c_str());
++			ImGui::PopID();
++		}
++	}
++
++	void Picker(char* buf, std::size_t size, int list, const char* id)
++	{
++		ImGui::PushID(id);
++		ImGui::InputText("Search by name", buf, size);
++		const std::string f = buf;
++		if (f.size() >= 2) {
++			const auto res = FBR::SearchNpcs(f, 60);
++			if (res.empty()) ImGui::TextDisabled("No woman with that name.");
++			for (std::size_t i = 0; i < res.size(); ++i) {
++				ImGui::PushID(static_cast<int>(i));
++				if (ImGui::SmallButton("Add")) FBR::AddToList(list, res[i]);
++				ImGui::SameLine();
++				ImGui::Text("%s  (%s)", res[i].name.c_str(), res[i].file.c_str());
++				ImGui::PopID();
++			}
++		} else {
++			ImGui::TextDisabled("Type at least 2 letters. Lists every woman from all your installed mods.");
++		}
++		ImGui::PopID();
++	}
++
++	void __stdcall RenderWho()
++	{
++		ImGui::SeparatorText("Followers");
++		Check(FBR::followers, "Affect my female followers##fol");
++		if (ImGui::CollapsingHeader("Follower blacklist (never affected)")) {
++			ListUi(FBR::kListBlacklist, "Nobody blacklisted.");
++			Picker(g_searchBl, sizeof(g_searchBl), FBR::kListBlacklist, "bl");
++		}
++		ImGui::SeparatorText("NPCs");
++		Check(FBR::npcs, "Affect the NPCs on my list##npc");
++		if (ImGui::CollapsingHeader("NPC list", ImGuiTreeNodeFlags_DefaultOpen)) {
++			ListUi(FBR::kListNpcs, "No NPCs added.");
++			Picker(g_search, sizeof(g_search), FBR::kListNpcs, "np");
++		}
++	}
++
++	// ---------------------------------------------------------------- Triggers
++	void __stdcall RenderTriggers()
++	{
++		ImGui::TextDisabled("Each result rolls its own chance. Poop and Soil never happen together.");
++		ImGui::SeparatorText("Fear spell or shout");
++		TriggerUi(FBR::fear, true, true, true, false);
++		ImGui::SeparatorText("Low health in combat");
++		TriggerUi(FBR::lowHealth, true, true, true, false);
++		if (FBR::lowHealth.on) Slider("Health below##lhp", FBR::lowHealthPct, 5, 75, "%d%%");
++		ImGui::SeparatorText("Shock spells");
++		TriggerUi(FBR::shock, true, true, true, false);
++		ImGui::SeparatorText("Player hit by shock");
++		ImGui::TextDisabled("Only if your character is a woman.");
++		TriggerUi(FBR::playerShock, true, true, true, false);
++	}
++
++	// ---------------------------------------------------------------- Soil stain
++	void __stdcall RenderStain()
++	{
++		ImGui::SeparatorText("Overlay");
++		Check(FBR::soilOverlay, "Enable stain overlay##so");
++		Slider("Opacity##al", FBR::soilAlpha, 10, 100, "%d%%");
++		Slider("RaceMenu body overlay slot##sl", FBR::soilSlot, 1, 32);
++		ImGui::TextDisabled("UBE races get the UBE version automatically.");
++		ImGui::SeparatorText("Duration (game hours)");
++		Slider("Min##mn", FBR::soilMinHours, 1, 72, "%d h");
++		Slider("Max##mx", FBR::soilMaxHours, 1, 72, "%d h");
++		if (FBR::soilMaxHours < FBR::soilMinHours) FBR::soilMaxHours = FBR::soilMinHours.load();
++		ImGui::SeparatorText("Cleaning");
++		Check(FBR::cleanDnB, "Cleaned by bathing (Dirt and Blood)##dnb");
++		Check(FBR::cleanWater, "Cleaned by standing in water##wa");
++		if (FBR::cleanWater) Slider("Seconds in water##ws", FBR::cleanWaterSec, 1, 30, "%d s");
++		ImGui::SeparatorText("No-stain list");
++		if (ImGui::CollapsingHeader("NPCs that never get the stain")) {
++			ListUi(FBR::kListNoStain, "Nobody on the list.");
++			static char buf[64] = "";
++			Picker(buf, sizeof(buf), FBR::kListNoStain, "ns");
++		}
++		ImGui::SeparatorText("Fix stuck stains");
++		if (ImGui::Button("Clean player stain")) FBR::CleanPlayer();
++		ImGui::SameLine();
++		if (ImGui::Button("Clean all stains")) FBR::CleanAll();
++		ImGui::TextDisabled("Only removes Fear Body Reactions stains, never your other overlays.");
++	}
++
++	// ---------------------------------------------------------------- Serana
++	void __stdcall RenderSerana()
++	{
++		const auto s = FBR::GetStatus();
++		if (!s.serana) {
++			ImGui::TextDisabled("Dawnguard / Serana not found.");
++			return;
++		}
++		Check(FBR::seranaOn, "Enable Serana section##sen");
++		ImGui::TextDisabled("While on, the general triggers never touch Serana: only these.");
++		if (!FBR::seranaOn) return;
++
++		ImGui::SeparatorText("Affinity");
++		const float frac = (s.seranaAffinity + 100) / 200.0f;
++		const std::string ov = std::format("{} / 100  -  {}", s.seranaAffinity, FBR::TierName(s.seranaAffinity));
++		ImGui::ProgressBar(frac, ImVec2(-1, 0), ov.c_str());
++		ImGui::Text("Diaper: %s   |   Harkon gone: %s   |   Can confess: %s", s.seranaDiaper == 1 ? "clean" : s.seranaDiaper == 2 ? "wet" : s.seranaDiaper == 3 ? "messy" : "none",
++			s.harkonGone ? "yes" : "no", s.canConfess ? "yes" : "no");
++		if (ImGui::CollapsingHeader("Affinity settings")) {
++			Slider("Pee on request at##pm", FBR::sPeeMin, 0, 100);
++			Slider("Fart on request at##fm", FBR::sFartMin, 0, 100);
++			Slider("Accepts diapers at##dm", FBR::sDiaperMin, 0, 100);
++			Slider("Confesses at (after Harkon)##cm", FBR::sConfessMin, 0, 100);
++			Slider("Max gain per day##gc", FBR::sGainCap, 1, 20, "+%d");
++			Slider("Max loss per day##lc", FBR::sLossCap, 1, 50, "-%d");
++			int mode = FBR::sConfessMode.load();
++			ImGui::Text("Confessions:");
++			bool ch = ImGui::RadioButton("After Harkon + affinity##c0", &mode, 0);
++			ImGui::SameLine();
++			ch |= ImGui::RadioButton("Never##c1", &mode, 1);
++			ImGui::SameLine();
++			ch |= ImGui::RadioButton("Always##c2", &mode, 2);
++			if (ch) {
++				FBR::sConfessMode = mode;
++				Save();
++			}
++			static bool sure = false;
++			ImGui::Checkbox("I'm sure##rs", &sure);
++			ImGui::SameLine();
++			if (ImGui::Button("Reset Serana's affinity") && sure) {
++				FBR::ResetSerana();
++				sure = false;
++			}
++		}
++
++		ImGui::SeparatorText("Her triggers");
++		if (ImGui::CollapsingHeader("Random leak")) {
++			TriggerUi(FBR::sLeak, true, false, false, true);
++			Slider("Every##lh", FBR::sLeakHours, 1, 72, "%d game hours");
++		}
++		if (ImGui::CollapsingHeader("Phobias")) {
++			TriggerUi(FBR::sPhobia, true, false, true, true);
++			Slider("Cooldown##phcd", FBR::sPhobiaCdHours, 0, 300, "%d game hours");
++			Check(FBR::sPhobiaNet, "She mentions her fear (SkyrimNet)##phn");
++			std::uint32_t mask = FBR::creatureMask.load();
++			int           bit = 0;
++			bool          changed = false;
++			for (auto& g : FBR::kGroups) {
++				if (ImGui::TreeNode(g.label)) {
++					for (int i = 0; i < g.count; ++i) {
++						bool on = mask & (1u << (bit + i));
++						if (ImGui::Checkbox(g.items[i].label, &on)) {
++							mask = on ? (mask | (1u << (bit + i))) : (mask & ~(1u << (bit + i)));
++							changed = true;
++						}
++					}
++					ImGui::TreePop();
++				}
++				bit += g.count;
++			}
++			if (changed) {
++				FBR::creatureMask = mask;
++				Save();
++			}
++		}
++		if (ImGui::CollapsingHeader("Low health")) {
++			TriggerUi(FBR::sLowHealth, true, true, true, false);
++			Slider("Health below##slh", FBR::sLowHealthPct, 5, 75, "%d%%");
++		}
++		if (ImGui::CollapsingHeader("Shock spells")) TriggerUi(FBR::sShock, true, true, true, false);
++
++		ImGui::SeparatorText("Timers");
++		Slider("Cooldown between accidents##scd", FBR::sCooldownSec, 0, 900, "%d s");
++		Slider("Self-clean after (min)##scn", FBR::sCleanMinHours, 1, 12, "%d h");
++		Slider("Self-clean after (max)##scx", FBR::sCleanMaxHours, 1, 12, "%d h");
++		if (FBR::sCleanMaxHours < FBR::sCleanMinHours) FBR::sCleanMaxHours = FBR::sCleanMinHours.load();
++		Check(FBR::sBlockStained, "Nothing new happens while she is still stained##sbs");
++
++		ImGui::SeparatorText("Orders");
++		Slider("Pee cooldown##pcd", FBR::sPeeCdHours, 0, 24, "%d h");
++		Slider("Fart cooldown##fcd", FBR::sFartCdHours, 0, 24, "%d h");
++		if (ImGui::Button("Ask her to pee")) FBR::OrderPee();
++		ImGui::SameLine();
++		if (ImGui::Button("Ask her to fart")) FBR::OrderFart();
++		ImGui::TextDisabled("You can also just ask her by talking (SkyrimNet).");
++	}
++
++	// ---------------------------------------------------------------- Diapers
++	void __stdcall RenderDiapers()
++	{
++		const auto s = FBR::GetStatus();
++		if (!s.diapers) {
++			ImGui::TextDisabled("[Predator] ABDL Time.esp not found.");
++			return;
++		}
++		Check(FBR::diapersOn, "Enable diapers##den");
++		Check(FBR::diapersOthers, "Also for other followers / NPCs (not only Serana)##dot");
++		ImGui::TextDisabled("Give a woman a Clean diaper and she puts it on herself.");
++		Slider("Clean turns wet after##dw", FBR::diaperDaysWet, 1, 10, "%d days");
++		Slider("Wet turns messy after##dm", FBR::diaperDaysMessy, 1, 10, "%d days");
++		Check(FBR::diaperOverflow, "Overflow when already dirty##dov");
++		ImGui::TextDisabled("Pee: clean -> wet. Poop/soil: -> messy (only the fart is heard). Dirty + overflow: the accident happens normally.");
++		if (ImGui::Button("Change the diaper of the woman I'm looking at")) FBR::ChangeDiaperOnTarget();
++		ImGui::TextDisabled("She needs a clean one in her inventory. Waiting and sleeping don't count toward the days.");
++	}
++
++	// ---------------------------------------------------------------- SkyrimNet
++	void __stdcall RenderNet()
++	{
++		const auto s = FBR::GetStatus();
++		if (!s.net) ImGui::TextDisabled("SkyrimNet not detected.");
++		Check(FBR::net, "Enable SkyrimNet##net");
++		Check(FBR::netFollowers, "Followers react to their accidents##nf");
++		Check(FBR::netNpcs, "Listed NPCs react to their accidents##nn");
++		Check(FBR::netPlayer, "Player's accidents are remembered##np");
++		Check(FBR::netCause, "Include the cause (fear, shock...)##nc");
++		Check(FBR::netActions, "Serana actions (compliment, insult, mock, comfort, pee, fart)##na");
++		ImGui::TextDisabled("Actions are registered on the next save load.");
++		ImGui::SeparatorText("Bio lines");
++		static char a[] = "{{ fbr_serana_affinity(actorUUID) }}";
++		static char b[] = "{{ fbr_status(actorUUID) }}";
++		ImGui::Text("Serana's bio:");
++		ImGui::InputText("##d1", a, sizeof(a), ImGuiInputTextFlags_ReadOnly);
++		ImGui::Text("Any bio (stain / diaper state):");
++		ImGui::InputText("##d2", b, sizeof(b), ImGuiInputTextFlags_ReadOnly);
++	}
++
++	void __stdcall RenderLog()
++	{
++		const auto s = FBR::GetStatus();
++		if (s.log.empty()) ImGui::TextDisabled("Nothing yet.");
++		for (auto& l : s.log) ImGui::BulletText("%s", l.c_str());
++	}
++}
++
++namespace FBR
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Fear Body Reactions");
++		SKSEMenuFramework::AddSectionItem("General", RenderGeneral);
++		SKSEMenuFramework::AddSectionItem("Who", RenderWho);
++		SKSEMenuFramework::AddSectionItem("Triggers", RenderTriggers);
++		SKSEMenuFramework::AddSectionItem("Soil Stain", RenderStain);
++		SKSEMenuFramework::AddSectionItem("Serana", RenderSerana);
++		SKSEMenuFramework::AddSectionItem("Diapers", RenderDiapers);
++		SKSEMenuFramework::AddSectionItem("SkyrimNet", RenderNet);
++		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
++	}
++}
+diff -ruN base_now/fbr/Settings.h cf/fbr/Settings.h
+--- base_now/fbr/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ cf/fbr/Settings.h	2026-12-13 16:27:11.353761498 -0500
+@@ -0,0 +1,154 @@
++#pragma once
++
++// Fear Body Reactions: settings (Data/SKSE/Plugins/FearBodyReactions.ini) and what the menu needs.
++#include <deque>
++
++namespace FBR
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/FearBodyReactions.ini";
++
++	// A trigger: each result rolls its own chance (0 = never)
++	struct Trigger
++	{
++		const char*       key;
++		const char*       label;
++		std::atomic<bool> on;
++		std::atomic<int>  pee;    // PNO wet self
++		std::atomic<int>  poop;   // PNO poop (physical poop + PNO farts) + stain
++		std::atomic<int>  soil;   // short fart + stain (no physical poop)
++		std::atomic<int>  fart;   // short fart only (Serana leak / phobias)
++	};
++
++	// ---- General
++	inline std::atomic<bool> enabled{ true };
++	inline std::atomic<bool> followers{ true };
++	inline std::atomic<bool> npcs{ false };
++	inline std::atomic<int>  cooldownSec{ 180 };
++	inline std::atomic<int>  lowHealthPct{ 25 };
++	inline std::atomic<int>  fartVolume{ 100 };  // %
++
++	// ---- Triggers (followers / chosen NPCs)
++	inline Trigger fear{ "Fear", "Fear spell or shout", { true }, { 60 }, { 10 }, { 20 }, { 0 } };
++	inline Trigger lowHealth{ "LowHealth", "Low health in combat", { true }, { 40 }, { 5 }, { 15 }, { 0 } };
++	inline Trigger shock{ "Shock", "Shock spells", { true }, { 40 }, { 15 }, { 20 }, { 0 } };
++	inline Trigger playerShock{ "PlayerShock", "Player hit by shock (female player only)", { true }, { 25 }, { 0 }, { 10 }, { 0 } };
++	inline Trigger* const kTriggers[] = { &fear, &lowHealth, &shock, &playerShock };
++
++	// ---- Soil stain
++	inline std::atomic<bool> soilOverlay{ true };
++	inline std::atomic<int>  soilAlpha{ 100 };
++	inline std::atomic<int>  soilSlot{ 15 };
++	inline std::atomic<int>  soilMinHours{ 6 };
++	inline std::atomic<int>  soilMaxHours{ 24 };
++	inline std::atomic<bool> cleanWater{ true };
++	inline std::atomic<int>  cleanWaterSec{ 5 };
++	inline std::atomic<bool> cleanDnB{ true };
++
++	// ---- Serana
++	inline std::atomic<bool> seranaOn{ true };
++	inline Trigger sLeak{ "SLeak", "Random leak", { true }, { 30 }, { 0 }, { 0 }, { 40 } };
++	inline Trigger sPhobia{ "SPhobia", "Phobias", { true }, { 50 }, { 0 }, { 40 }, { 40 } };
++	inline Trigger sLowHealth{ "SLowHealth", "Low health", { true }, { 50 }, { 20 }, { 40 }, { 0 } };
++	inline Trigger sShock{ "SShock", "Shock spells", { true }, { 40 }, { 20 }, { 40 }, { 0 } };
++	inline Trigger* const kSeranaTriggers[] = { &sLeak, &sPhobia, &sLowHealth, &sShock };
++	inline std::atomic<int>  sLeakHours{ 12 };
++	inline std::atomic<int>  sPhobiaCdHours{ 24 };
++	inline std::atomic<bool> sPhobiaNet{ true };
++	inline std::atomic<int>  sLowHealthPct{ 25 };
++	inline std::atomic<int>  sCooldownSec{ 120 };
++	inline std::atomic<int>  sCleanMinHours{ 1 };
++	inline std::atomic<int>  sCleanMaxHours{ 2 };
++	inline std::atomic<bool> sBlockStained{ true };
++	inline std::atomic<int>  sPeeMin{ 40 };       // affinity to pee on request
++	inline std::atomic<int>  sFartMin{ 60 };      // affinity to fart on request
++	inline std::atomic<int>  sDiaperMin{ 40 };    // affinity to accept diapers
++	inline std::atomic<int>  sConfessMin{ 60 };
++	inline std::atomic<int>  sConfessMode{ 0 };   // 0 after Harkon + affinity, 1 never, 2 always
++	inline std::atomic<int>  sPeeCdHours{ 4 };
++	inline std::atomic<int>  sFartCdHours{ 2 };
++	inline std::atomic<int>  sGainCap{ 4 };
++	inline std::atomic<int>  sLossCap{ 10 };
++
++	// Phobia creatures: race editor ID fragments, grouped
++	struct Creature
++	{
++		const char* label;
++		const char* match;
++	};
++	struct CreatureGroup
++	{
++		const char*     label;
++		const Creature* items;
++		int             count;
++	};
++	inline constexpr Creature kArachnids[] = { { "Frostbite spiders", "Spider" }, { "Chaurus", "Chaurus" } };
++	inline constexpr Creature kBig[] = { { "Giants", "GiantRace" }, { "Mammoths", "Mammoth" }, { "Trolls", "Troll" }, { "Dragons", "Dragon" } };
++	inline constexpr Creature kMolagBal[] = { { "Dremora (Molag Bal's servants)", "Dremora" } };
++	inline constexpr CreatureGroup kGroups[] = {
++		{ "Spiders and chaurus", kArachnids, 2 },
++		{ "Huge creatures", kBig, 4 },
++		{ "Molag Bal", kMolagBal, 1 },
++	};
++	inline std::atomic<std::uint32_t> creatureMask{ 0x7F };  // bit per creature, in group order
++
++	// ---- Diapers
++	inline std::atomic<bool> diapersOn{ true };
++	inline std::atomic<bool> diapersOthers{ false };
++	inline std::atomic<int>  diaperDaysWet{ 3 };   // clean -> wet
++	inline std::atomic<int>  diaperDaysMessy{ 3 }; // wet -> messy
++	inline std::atomic<bool> diaperOverflow{ true };
++
++	// ---- SkyrimNet
++	inline std::atomic<bool> net{ true };
++	inline std::atomic<bool> netFollowers{ true };
++	inline std::atomic<bool> netNpcs{ true };
++	inline std::atomic<bool> netPlayer{ true };
++	inline std::atomic<bool> netCause{ true };
++	inline std::atomic<bool> netActions{ true };
++
++	// ---- lists
++	struct ListedNpc
++	{
++		std::string   file;
++		std::uint32_t localId;
++		std::string   name;
++	};
++	inline constexpr int kListNpcs = 0;       // NPCs affected
++	inline constexpr int kListBlacklist = 1;  // followers never affected
++	inline constexpr int kListNoStain = 2;    // never get the stain
++	inline constexpr int kListCount = 3;
++
++	struct PickEntry
++	{
++		std::string   name;
++		std::string   file;
++		std::uint32_t localId;
++	};
++
++	std::vector<ListedNpc> GetList(int a_list);
++	void                   AddToList(int a_list, const PickEntry& a_npc);
++	void                   RemoveFromList(int a_list, std::size_t a_index);
++	std::vector<PickEntry> SearchNpcs(const std::string& a_filter, std::size_t a_max);
++
++	struct Status
++	{
++		bool pno = false, dnb = false, net = false, diapers = false, serana = false;
++		int  textures3BA = 0, texturesUBE = 0, sounds = 0;
++		int  seranaAffinity = 0;
++		int  seranaDiaper = 0;  // 0 none, 1 clean, 2 wet, 3 messy
++		bool harkonGone = false, canConfess = false;
++		std::deque<std::string> log;
++	};
++	Status GetStatus();
++	void   CleanPlayer();
++	void   CleanAll();
++	void   OrderPee();
++	void   OrderFart();
++	void   ChangeDiaperOnTarget();
++	void   ResetSerana();
++	const char* TierName(int a);
++
++	void LoadSettings();
++	void SaveSettings();
++	void RegisterMenu();
++}
+diff -ruN base_now/fbr/main.cpp cf/fbr/main.cpp
+--- base_now/fbr/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ cf/fbr/main.cpp	2026-12-13 16:31:17.478228381 -0500
+@@ -0,0 +1,1647 @@
++// Fear Body Reactions (revamp of FearWet + Serana's Secret).
++// Women only (never men, never children, never a male player). Uses Private Needs - Orgasm (PNO).
++//  - Followers (with blacklist) and chosen NPCs: fear spell/shout, low health, shock -> pee / PNO poop / soil
++//  - Female player hit by shock -> same options
++//  - Soil stain overlay (3BA and UBE versions), cleaned by water or Dirt and Blood, or after X hours
++//  - Serana: own triggers (leak, phobias, low health, shock), affinity, orders, confessions
++//  - Cloth diapers ([Predator] ABDL Time.esp): Clean -> Wet -> Messy, block accidents, auto-change
++//  - SkyrimNet: narration, decorators, actions
++#include <unordered_map>
++#include <unordered_set>
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++using namespace std::chrono_literals;
++
++namespace
++{
++	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
++	constexpr RE::FormID kPNOConfigQuest = 0x87C;
++	constexpr RE::FormID kActorTypeNPC = 0x13794;
++	constexpr RE::FormID kCurrentFollowerFaction = 0x5C84E;
++	constexpr auto       kDnBFile = "Dirt and Blood - Dynamic Visuals.esp";
++	constexpr auto       kABDLFile = "[Predator] ABDL Time.esp";
++	constexpr RE::FormID kDiaper[4] = { 0, 0xD63, 0xD76, 0xD77 };  // 1 clean, 2 wet, 3 messy
++	constexpr auto       kTexFolder = "actors\\character\\FearBodyReactions\\";
++	constexpr auto       kSoundFolder = "Sound\\FX\\FearBodyReactions\\";
++
++	std::recursive_mutex g_lock;
++
++	RE::TESQuest*    g_pnoQuest = nullptr;
++	RE::BGSKeyword*  g_npcKw = nullptr;
++	RE::TESFaction*  g_followerFaction = nullptr;
++	RE::TESNPC*      g_seranaNPC = nullptr;
++	RE::TESObjectARMO* g_diaper[4] = {};
++	RE::SpellItem*   g_dnbSoap = nullptr;
++	RE::SpellItem*   g_dnbNpcWash = nullptr;
++	RE::BGSListForm* g_dnbBathing = nullptr;
++	std::unordered_set<RE::FormID> g_dnbEffects;
++	bool             g_skyrimNet = false;
++	int              g_tex3BA = 0, g_texUBE = 0, g_sounds = 0, g_lastSound = 0;
++
++	struct Milestone
++	{
++		const char*   edid;
++		int           amount;
++		const char*   text;
++		RE::TESQuest* quest;
++	};
++	Milestone g_milestones[] = {
++		{ "DLC1VQ02", 5, "the player woke her from her thousand-year sleep in Dimhollow", nullptr },
++		{ "DLC1VQ03Vampire", 5, "the player brought her home to Castle Volkihar", nullptr },
++		{ "DLC1VQ03Hunter", 5, "the player brought her home safely", nullptr },
++		{ "DLC1VQ04", 5, "the player helped her with the prophecy", nullptr },
++		{ "DLC1VQ05", 10, "the player helped her find her mother", nullptr },
++		{ "DLC1VQ07", 5, "the player went with her to the Forgotten Vale", nullptr },
++		{ "DLC1VQ08", 15, "the player stood with her against her father Harkon", nullptr },
++	};
++	RE::TESQuest* g_kindredJudgment = nullptr;
++
++	// ---------------------------------------------------------------- saved state
++	struct Soil
++	{
++		float        expiry;
++		std::int32_t slot;
++	};
++	std::unordered_map<RE::FormID, Soil>  g_soiled;
++	struct Diaper
++	{
++		int   state;   // 1 clean, 2 wet, 3 messy
++		float since;   // effective hour of last state change
++	};
++	std::unordered_map<RE::FormID, Diaper> g_diapers;
++	float         g_waitedHours = 0.0f;
++	float         g_seranaAff = 0.0f;
++	std::uint32_t g_milestoneMask = 0;
++	int           g_day = -1, g_gained = 0, g_lost = 0;
++	float         g_lastCompliment = -1e9f, g_lastGift = -1e9f, g_lastInsult = -1e9f, g_lastMock = -1e9f, g_lastSPee = -1e9f, g_lastSFart = -1e9f;
++	float         g_lastLeak = -1.0f, g_lastPhobia = -1e9f, g_lastSAccident = -1e9f;
++	bool          g_comfortable = false;  // an accident she can be comforted for
++	std::deque<std::string> g_log;
++
++	// runtime
++	std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_lastAcc;
++	std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_inWaterSince;
++	std::unordered_set<RE::FormID> g_lowHealthDone;
++	float g_waitStart = -1.0f;
++
++	// lists
++	std::mutex                     g_listLock;
++	std::vector<FBR::ListedNpc>    g_lists[FBR::kListCount];
++	std::unordered_set<RE::FormID> g_ids[FBR::kListCount];
++	std::vector<FBR::PickEntry>    g_pick;
++
++	// ---------------------------------------------------------------- helpers
++	int RandomInt(int a, int b)
++	{
++		static thread_local std::mt19937 rng{ std::random_device{}() };
++		return std::uniform_int_distribution<int>(a, std::max(a, b))(rng);
++	}
++	bool  Roll(int c) { return c > 0 && RandomInt(1, 100) <= c; }
++	float GameHours()
++	{
++		auto cal = RE::Calendar::GetSingleton();
++		return cal ? cal->GetHoursPassed() : 0.0f;
++	}
++	float Now() { return GameHours() - g_waitedHours; }  // waiting and sleeping don't count
++
++	void AddLog(const std::string& s)
++	{
++		std::scoped_lock l(g_lock);
++		g_log.push_front(s);
++		while (g_log.size() > 40) g_log.pop_back();
++		logger::info("{}", s);
++	}
++
++	std::string Lower(std::string s)
++	{
++		std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++		return s;
++	}
++
++	bool IsFemale(RE::Actor* a)
++	{
++		auto base = a ? a->GetActorBase() : nullptr;
++		return base && base->GetSex() == RE::SEX::kFemale;
++	}
++
++	bool IsChildActor(RE::Actor* a)
++	{
++		if (!a || a->IsChild()) return true;
++		auto race = a->GetRace();
++		return race && race->data.flags.any(RE::RACE_DATA::Flag::kChild);
++	}
++
++	bool IsFollower(RE::Actor* a) { return a && (a->IsPlayerTeammate() || (g_followerFaction && a->IsInFaction(g_followerFaction))); }
++
++	bool IsSerana(RE::Actor* a)
++	{
++		auto base = a ? a->GetActorBase() : nullptr;
++		return base && g_seranaNPC && (base == g_seranaNPC || base->faceNPC == g_seranaNPC);
++	}
++
++	RE::Actor* FindSerana()
++	{
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& h : lists->highActorHandles) {
++				if (auto ap = h.get(); IsSerana(ap.get())) return ap.get();
++			}
++		}
++		return nullptr;
++	}
++
++	bool InList(RE::Actor* a, int l)
++	{
++		auto base = a ? a->GetActorBase() : nullptr;
++		std::scoped_lock lk(g_listLock);
++		return base && (g_ids[l].contains(base->GetFormID()) || (base->faceNPC && g_ids[l].contains(base->faceNPC->GetFormID())));
++	}
++
++	void ResolveLists()
++	{
++		auto dh = RE::TESDataHandler::GetSingleton();
++		std::scoped_lock l(g_listLock);
++		for (int i = 0; i < FBR::kListCount; ++i) {
++			g_ids[i].clear();
++			for (auto& n : g_lists[i]) {
++				if (auto npc = dh ? dh->LookupForm<RE::TESNPC>(n.localId, n.file) : nullptr) g_ids[i].insert(npc->GetFormID());
++			}
++		}
++	}
++
++	// Women only, adults only. The player can only be affected by the player trigger (and only if female).
++	bool BaseOk(RE::Actor* a)
++	{
++		return a && !a->IsDead() && a->Is3DLoaded() && !IsChildActor(a) && IsFemale(a) && FBR::enabled;
++	}
++
++	bool SeranaManaged(RE::Actor* a) { return FBR::seranaOn && IsSerana(a); }
++
++	// general triggers (not Serana while her section is on)
++	bool Eligible(RE::Actor* a)
++	{
++		if (!BaseOk(a) || a->IsPlayerRef() || SeranaManaged(a)) return false;
++		if (g_npcKw && !a->HasKeyword(g_npcKw)) return false;
++		if (FBR::followers && IsFollower(a) && !InList(a, FBR::kListBlacklist)) return true;
++		return FBR::npcs && InList(a, FBR::kListNpcs);
++	}
++
++	bool CooldownOk(RE::Actor* a, int sec)
++	{
++		std::scoped_lock l(g_lock);
++		const auto now = std::chrono::steady_clock::now();
++		auto       it = g_lastAcc.find(a->GetFormID());
++		if (it != g_lastAcc.end() && now - it->second < std::chrono::seconds(sec)) return false;
++		g_lastAcc[a->GetFormID()] = now;
++		return true;
++	}
++
++	// ---------------------------------------------------------------- PNO
++	RE::VMHandle PNOHandle()
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		return vm && g_pnoQuest ? vm->GetObjectHandlePolicy()->GetHandleForObject(RE::TESQuest::FORMTYPE, g_pnoQuest) : 0;
++	}
++
++	void PNOWetSelf(RE::Actor* a)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		auto h = PNOHandle();
++		if (!vm || !h) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a), static_cast<std::int32_t>(-1), -1.0f, static_cast<std::int32_t>(-1), false);
++		vm->DispatchMethodCall(h, "PNO_UtilityScript", "WetSelf", args, cb);
++	}
++
++	void PNOPoop(RE::Actor* a)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		auto h = PNOHandle();
++		if (!vm || !h) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a), static_cast<std::int32_t>(RandomInt(2, 4)), static_cast<std::int32_t>(-1));
++		vm->DispatchMethodCall(h, "PNO_UtilityScript", "startPoopEffect", args, cb);
++	}
++
++	void PNOExcrete(RE::Actor* a, std::int32_t type)  // 1 pee on purpose
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		auto h = PNOHandle();
++		if (!vm || !h) return;
++		auto args = RE::MakeFunctionArguments(static_cast<std::int32_t>(type), static_cast<RE::TESForm*>(a), static_cast<RE::TESForm*>(nullptr));
++		vm->SendEvent(h, "OnExcreteAnimStart", args);
++	}
++
++	// ---------------------------------------------------------------- fart sound
++	void PlayFart(RE::Actor* a)
++	{
++		auto audio = RE::BSAudioManager::GetSingleton();
++		if (!audio || g_sounds <= 0 || !a) return;
++		int n = RandomInt(1, g_sounds);
++		if (g_sounds > 1 && n == g_lastSound) n = n % g_sounds + 1;
++		g_lastSound = n;
++		const auto path = std::format("{}fart{}.wav", kSoundFolder, n);
++		RE::BSResource::ID id{};
++		id.GenerateFromPath(path.c_str());
++		RE::BSSoundHandle handle;
++		audio->BuildSoundDataFromFile(handle, id, 0x1A, 1);
++		if (!handle.IsValid()) return;
++		if (auto root = a->Get3D()) handle.SetObjectToFollow(root);
++		handle.SetVolume(FBR::fartVolume.load() / 100.0f);
++		handle.Play();
++	}
++
++	// ---------------------------------------------------------------- SkyrimNet
++	void Narrate(RE::Actor* speaker, const std::string& text)
++	{
++		if (!FBR::net || !g_skyrimNet) return;
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(text.c_str()), static_cast<RE::Actor*>(speaker), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "DirectNarration", args, cb);
++	}
++
++	void NetEvent(RE::Actor* a, const std::string& text)
++	{
++		if (!FBR::net || !g_skyrimNet) return;
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterPersistentEvent", args, cb);
++	}
++
++	// mod event kept as "FearWet_Accident" so Accident Counter keeps working; also for YAML triggers
++	void SendAccidentEvent(RE::Actor* a, const char* kind, bool pee, bool poop)
++	{
++		SKSE::ModCallbackEvent ev{ "FearWet_Accident", kind, static_cast<float>((pee ? 1 : 0) + (poop ? 2 : 0)), a };
++		if (auto src = SKSE::GetModCallbackEventSource()) src->SendEvent(&ev);
++	}
++	void SendFBREvent(RE::Actor* a, const char* kind)
++	{
++		SKSE::ModCallbackEvent ev{ "FBR_Event", kind, 0.0f, a };
++		if (auto src = SKSE::GetModCallbackEventSource()) src->SendEvent(&ev);
++	}
++
++	// ---------------------------------------------------------------- stain overlay
++	void CallNiOverride(const char* fn, RE::BSScript::IFunctionArguments* args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		vm->DispatchStaticCall("NiOverride", fn, args, cb);
++	}
++
++	bool IsUBE(RE::Actor* a)
++	{
++		auto race = a ? a->GetRace() : nullptr;
++		if (!race) return false;
++		if (auto f = race->GetFile(0); f && Lower(f->GetFilename()).find("ube") != std::string::npos) return true;
++		const char* ed = race->GetFormEditorID();
++		return ed && Lower(ed).find("ube") != std::string::npos;
++	}
++
++	bool IsSoiled(RE::Actor* a)
++	{
++		std::scoped_lock l(g_lock);
++		return a && g_soiled.contains(a->GetFormID());
++	}
++
++	void ApplySoil(RE::Actor* a, int minH, int maxH)
++	{
++		if (!FBR::soilOverlay || !a || InList(a, FBR::kListNoStain)) return;
++		const bool ube = IsUBE(a);
++		const int  count = ube ? g_texUBE : g_tex3BA;
++		if (count <= 0) return;
++		const std::int32_t slot = FBR::soilSlot.load();
++		const std::string  texture = std::format("{}soil{}{}.dds", kTexFolder, RandomInt(1, count), ube ? "_ube" : "");
++		const std::string  node = std::format("Body [Ovl{}]", slot - 1);
++		const float        alpha = FBR::soilAlpha.load() / 100.0f;
++		const bool         female = IsFemale(a);
++		const float        hours = static_cast<float>(RandomInt(minH, std::max(minH, maxH)));
++		{
++			std::scoped_lock l(g_lock);
++			g_soiled[a->GetFormID()] = { GameHours() + hours, slot };
++			g_inWaterSince.erase(a->GetFormID());
++		}
++		const auto handle = a->GetHandle();
++		CallNiOverride("AddOverlays", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(a)));
++		std::thread([handle, texture, node, alpha, female]() {
++			std::this_thread::sleep_for(500ms);
++			SKSE::GetTaskInterface()->AddTask([handle, texture, node, alpha, female]() {
++				auto r = handle.get();
++				if (!r || !r->Is3DLoaded()) return;
++				auto* o = static_cast<RE::TESObjectREFR*>(r.get());
++				const RE::BSFixedString n(node.c_str());
++				CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString(texture.c_str()), true));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0xFFFFFF), true));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(0), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0), true));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(1), static_cast<std::int32_t>(-1), 1.0f, true));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), static_cast<float>(alpha), true));
++			});
++			std::this_thread::sleep_for(300ms);
++			SKSE::GetTaskInterface()->AddTask([handle]() {
++				if (auto r = handle.get()) CallNiOverride("ApplyNodeOverrides", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(r.get())));
++			});
++		}).detach();
++	}
++
++	void ClearOverlay(RE::Actor* a, std::int32_t slot)
++	{
++		const bool        female = IsFemale(a);
++		const std::string node = std::format("Body [Ovl{}]", slot - 1);
++		auto*             o = static_cast<RE::TESObjectREFR*>(a);
++		if (a->Is3DLoaded()) {
++			CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString("actors\\character\\overlays\\default.dds"), false));
++			CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), 0.0f, false));
++		}
++		for (std::int32_t key : { 9, 7, 0, 1, 8 }) {
++			CallNiOverride("RemoveNodeOverride", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(key), static_cast<std::int32_t>(key == 9 ? 0 : -1)));
++		}
++	}
++
++	bool HasOurStain(RE::Actor* a, std::int32_t slot)
++	{
++		auto root = a ? a->Get3D(false) : nullptr;
++		auto obj = root ? root->GetObjectByName(RE::BSFixedString(std::format("Body [Ovl{}]", slot - 1).c_str())) : nullptr;
++		auto geom = obj ? netimmerse_cast<RE::BSGeometry*>(obj) : nullptr;
++		if (!geom) return false;
++		auto prop = geom->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
++		auto sp = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
++		if (!sp || !sp->material) return false;
++		auto mat = static_cast<RE::BSLightingShaderMaterialBase*>(sp->material);
++		const char* path = mat->textureSet ? mat->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
++		return path && Lower(path).find("fearbodyreactions") != std::string::npos;
++	}
++
++	void RemoveSoil(RE::Actor* a, const char* why)
++	{
++		if (!a) return;
++		std::int32_t slot = 0;
++		{
++			std::scoped_lock l(g_lock);
++			auto it = g_soiled.find(a->GetFormID());
++			if (it == g_soiled.end()) return;
++			slot = it->second.slot;
++			g_soiled.erase(it);
++			g_inWaterSince.erase(a->GetFormID());
++		}
++		ClearOverlay(a, slot);
++		AddLog(std::format("{} is clean again ({})", a->GetDisplayFullName(), why));
++		SendAccidentEvent(a, "clean", false, false);
++		if (std::string_view(why) != "timer" && a->Is3DLoaded()) {
++			NetEvent(a, std::format("{} washed off the filth and is clean again.", a->GetDisplayFullName()));
++		}
++	}
++
++	// ---------------------------------------------------------------- diapers
++	bool DiaperUser(RE::Actor* a)
++	{
++		if (!FBR::diapersOn || !g_diaper[1] || !BaseOk(a) || a->IsPlayerRef()) return false;
++		if (IsSerana(a)) return FBR::seranaOn;
++		if (!FBR::diapersOthers) return false;
++		return (FBR::followers && IsFollower(a) && !InList(a, FBR::kListBlacklist)) || (FBR::npcs && InList(a, FBR::kListNpcs));
++	}
++
++	int WornDiaper(RE::Actor* a)
++	{
++		if (!a || !g_diaper[1]) return 0;
++		auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.Is(RE::FormType::Armor); });
++		for (auto& [obj, data] : inv) {
++			for (int s = 1; s <= 3; ++s) {
++				if (obj == g_diaper[s] && data.second && data.second->IsWorn()) return s;
++			}
++		}
++		return 0;
++	}
++
++	bool HasItem(RE::Actor* a, RE::TESBoundObject* item)
++	{
++		auto inv = a->GetInventory([item](RE::TESBoundObject& o) { return &o == item; });
++		return !inv.empty() && inv.begin()->second.first > 0;
++	}
++
++	// replaces the worn diaper with another state, or puts one on
++	void SetDiaper(RE::Actor* a, int from, int to, bool takeFromInventory)
++	{
++		auto em = RE::ActorEquipManager::GetSingleton();
++		if (!em || !a || !g_diaper[to]) return;
++		if (from > 0 && g_diaper[from]) {
++			em->UnequipObject(a, g_diaper[from], nullptr, 1, nullptr, false, true, false, true);
++			if (!takeFromInventory) a->RemoveItem(g_diaper[from], 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
++		}
++		if (!takeFromInventory || !HasItem(a, g_diaper[to])) a->AddObjectToContainer(g_diaper[to], nullptr, 1, nullptr);
++		em->EquipObject(a, g_diaper[to], nullptr, 1, nullptr, false, true, false, true);
++		std::scoped_lock l(g_lock);
++		g_diapers[a->GetFormID()] = { to, Now() };
++	}
++
++	const char* DiaperName(int s) { return s == 1 ? "clean" : s == 2 ? "wet" : s == 3 ? "messy" : "none"; }
++
++	void DiaperNarrate(RE::Actor* a, const std::string& what)
++	{
++		const std::string name = a->GetDisplayFullName();
++		Narrate(a, std::format("*{} {} {} reacts to it in her own way.*", name, what, name));
++	}
++
++	// ---------------------------------------------------------------- Serana affinity
++	int Tier(float v) { return v < 0 ? 0 : v < 40 ? 1 : v < 60 ? 2 : 3; }
++
++	bool HarkonGone() { return g_kindredJudgment && g_kindredJudgment->IsCompleted(); }
++
++	bool CanConfess()
++	{
++		switch (FBR::sConfessMode.load()) {
++		case 1: return false;
++		case 2: return true;
++		default: return HarkonGone() && g_seranaAff >= FBR::sConfessMin.load();
++		}
++	}
++
++	void NewDay()
++	{
++		const int d = static_cast<int>(std::floor(Now() / 24.0f));
++		if (d != g_day) {
++			g_day = d;
++			g_gained = g_lost = 0;
++		}
++	}
++
++	int ChangeAffinity(int delta, const std::string& why, bool capped = true)
++	{
++		if (delta == 0) return 0;
++		float before, after;
++		{
++			std::scoped_lock l(g_lock);
++			NewDay();
++			int d = delta;
++			if (capped) {
++				d = d > 0 ? std::min(d, std::max(0, FBR::sGainCap.load() - g_gained)) : std::max(d, -std::max(0, FBR::sLossCap.load() - g_lost));
++			}
++			before = g_seranaAff;
++			g_seranaAff = std::clamp(g_seranaAff + static_cast<float>(d), -100.0f, 100.0f);
++			after = g_seranaAff;
++			const int applied = static_cast<int>(after - before);
++			if (capped) {
++				if (applied > 0) g_gained += applied;
++				if (applied < 0) g_lost -= applied;
++			}
++		}
++		const int applied = static_cast<int>(after - before);
++		AddLog(applied ? std::format("Serana: {} {:+d} -> {:.0f}", why, applied, after) : std::format("Serana: {} - daily limit reached", why));
++		if (Tier(before) != Tier(after)) {
++			static const char* kText[] = {
++				"Serana has grown cold toward the player: she keeps her distance and shares nothing personal.",
++				"Serana is guarded with the player again: dry, polite, keeping her secrets.",
++				"Serana has started to trust the player: she lets her guard down a little and accepts small kindnesses.",
++				"Serana has become close to the player: she trusts them deeply, in her own dry way."
++			};
++			if (auto s = FindSerana()) NetEvent(s, kText[Tier(after)]);
++			SendFBREvent(FindSerana(), "serana_tier");
++		}
++		return applied;
++	}
++
++	bool CdDone(float last, float hours)
++	{
++		std::scoped_lock l(g_lock);
++		return Now() - last >= hours;
++	}
++
++	void CheckMilestones()
++	{
++		for (int i = 0; i < static_cast<int>(std::size(g_milestones)); ++i) {
++			auto& m = g_milestones[i];
++			if (!m.quest || (g_milestoneMask & (1u << i)) || !m.quest->IsCompleted()) continue;
++			g_milestoneMask |= 1u << i;
++			ChangeAffinity(m.amount, std::string("Dawnguard: ") + m.text, false);
++			if (auto s = FindSerana()) NetEvent(s, std::format("Serana feels closer to the player because {}.", m.text));
++		}
++	}
++
++	// ---------------------------------------------------------------- accidents
++	struct Result
++	{
++		bool pee = false, poop = false, soil = false, fart = false;
++	};
++
++	std::string What(const Result& r)
++	{
++		std::vector<std::string> parts;
++		if (r.pee) parts.push_back("wet herself");
++		if (r.poop) parts.push_back("soiled herself, her bowels letting go completely");
++		if (r.soil) parts.push_back("let out a wet fart and messed the back of her smallclothes");
++		if (r.fart && !r.soil && !r.poop) parts.push_back("let out a short, embarrassing fart");
++		std::string s;
++		for (std::size_t i = 0; i < parts.size(); ++i) s += (i ? (i + 1 == parts.size() ? " and " : ", ") : "") + parts[i];
++		return s;
++	}
++
++	// applies a result to a woman, with diaper logic. Returns what really happened (for the text).
++	Result Apply(RE::Actor* a, Result r, bool serana)
++	{
++		const int minH = serana ? FBR::sCleanMinHours.load() : FBR::soilMinHours.load();
++		const int maxH = serana ? FBR::sCleanMaxHours.load() : FBR::soilMaxHours.load();
++		const bool mess = r.poop || r.soil;
++		if (!r.pee && !mess) {  // just a fart
++			if (r.fart) PlayFart(a);
++			return r;
++		}
++		int d = DiaperUser(a) ? WornDiaper(a) : 0;
++		if (d > 0) {
++			// pee: clean -> wet; already wet/messy -> overflow. Mess: clean/wet -> messy; already messy -> overflow
++			const bool overflow = FBR::diaperOverflow && (mess ? d == 3 : d >= 2);
++			if (!overflow) {
++				const int to = mess ? 3 : std::max(d, 2);
++				if (mess) PlayFart(a);
++				if (to != d) {
++					SetDiaper(a, d, to, false);
++					SendFBREvent(a, to == 3 ? "diaper_messy" : "diaper_wet");
++					DiaperNarrate(a, std::format("just had an accident in her cloth diaper: it caught everything, but now it is {}.", DiaperName(to)));
++				}
++				AddLog(std::format("{}: accident caught by the diaper ({} -> {})", a->GetDisplayFullName(), DiaperName(d), DiaperName(to)));
++				SendAccidentEvent(a, "diaper", r.pee, mess);
++				return {};
++			}
++			AddLog(std::format("{}: the {} diaper overflows", a->GetDisplayFullName(), DiaperName(d)));
++			SendFBREvent(a, "diaper_overflow");
++		}
++		if (r.pee) PNOWetSelf(a);
++		if (r.poop) {
++			PNOPoop(a);
++			ApplySoil(a, minH, maxH);
++		} else if (r.soil) {
++			PlayFart(a);
++			ApplySoil(a, minH, maxH);
++		} else if (r.fart) {
++			PlayFart(a);
++		}
++		return r;
++	}
++
++	Result RollTrigger(FBR::Trigger& t)
++	{
++		Result r;
++		if (!t.on) return r;
++		r.pee = Roll(t.pee);
++		r.poop = Roll(t.poop);
++		r.soil = !r.poop && Roll(t.soil);
++		r.fart = !r.poop && !r.soil && Roll(t.fart);
++		return r;
++	}
++
++	bool Any(const Result& r) { return r.pee || r.poop || r.soil || r.fart; }
++
++	void GeneralAccident(RE::ActorHandle h, FBR::Trigger* t, std::string cause)
++	{
++		SKSE::GetTaskInterface()->AddTask([h, t, cause]() {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!Eligible(a)) return;
++			Result r = RollTrigger(*t);
++			if (!Any(r) || !CooldownOk(a, FBR::cooldownSec)) return;
++			r = Apply(a, r, false);
++			if (!Any(r)) return;
++			const std::string name = a->GetDisplayFullName();
++			AddLog(std::format("{} {} ({})", name, What(r), cause));
++			SendAccidentEvent(a, (r.poop || r.soil) ? "follower_soiled" : "follower_pee", r.pee, r.poop || r.soil);
++			const bool follower = IsFollower(a);
++			if ((follower && FBR::netFollowers) || (!follower && FBR::netNpcs)) {
++				const std::string c = FBR::netCause ? " from " + cause : "";
++				std::string smell = (r.poop || r.soil) ? " There is a foul smell of feces coming from her." : " There is a visible wet patch and the smell of urine.";
++				Narrate(a, std::format("*{} just {}{}.{} {} reacts out loud to what just happened to her.*", name, What(r), c, r.fart && !r.pee ? "" : smell, name));
++			}
++		});
++	}
++
++	void Later(int ms, std::function<void()> f)
++	{
++		std::thread([ms, f]() {
++			std::this_thread::sleep_for(std::chrono::milliseconds(ms));
++			f();
++		}).detach();
++	}
++
++	// Serana accident (her own triggers)
++	void SeranaAccident(RE::ActorHandle h, FBR::Trigger* t, std::string cause, bool phobia = false)
++	{
++		SKSE::GetTaskInterface()->AddTask([h, t, cause, phobia]() {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!BaseOk(a) || !SeranaManaged(a)) return;
++			if (FBR::sBlockStained && IsSoiled(a)) return;
++			Result r = RollTrigger(*t);
++			if (!Any(r) || !CooldownOk(a, FBR::sCooldownSec)) return;
++			r = Apply(a, r, true);
++			{
++				std::scoped_lock l(g_lock);
++				g_lastSAccident = Now();
++				g_comfortable = true;
++			}
++			if (!Any(r)) return;  // caught by her diaper (already narrated)
++			AddLog(std::format("Serana {} ({})", What(r), cause));
++			SendAccidentEvent(a, (r.poop || r.soil) ? "follower_soiled" : "follower_pee", r.pee, r.poop || r.soil);
++			std::string text = std::format("*Serana has just {} from {}.", What(r), cause);
++			if (r.pee) text += " The wet patch is visible; she has made peace with that and shrugs it off or ignores it.";
++			if (r.poop || r.soil) {
++				text += CanConfess() ?
++					" She trusts the player enough now that she may admit it, plainly and with dry humor, instead of hiding it." :
++					" Soiling herself is her deepest secret: she hides it, slips away to clean up as soon as she can, and denies it if anyone asks.";
++			}
++			if (phobia && FBR::sPhobiaNet) text += " She is visibly shaken and mutters about how much she hates those things.";
++			Narrate(a, text + "*");
++		});
++	}
++
++	// ---------------------------------------------------------------- phobias
++	bool FearedCreature(RE::Actor* t)
++	{
++		auto race = t ? t->GetRace() : nullptr;
++		const char* raw = race ? race->GetFormEditorID() : nullptr;
++		if (!raw) return false;
++		const std::string_view ed = raw;
++		const auto             mask = FBR::creatureMask.load();
++		int                    bit = 0;
++		for (auto& g : FBR::kGroups) {
++			for (int i = 0; i < g.count; ++i, ++bit) {
++				if ((mask & (1u << bit)) && ed.find(g.items[i].match) != std::string_view::npos) return true;
++			}
++		}
++		return false;
++	}
++
++	// ---------------------------------------------------------------- events
++	class Sinks :
++		public RE::BSTEventSink<RE::TESMagicEffectApplyEvent>,
++		public RE::BSTEventSink<RE::TESHitEvent>,
++		public RE::BSTEventSink<RE::TESCombatEvent>,
++		public RE::BSTEventSink<RE::TESContainerChangedEvent>,
++		public RE::BSTEventSink<RE::MenuOpenCloseEvent>,
++		public RE::BSTEventSink<SKSE::ModCallbackEvent>
++	{
++	public:
++		static Sinks* Get()
++		{
++			static Sinks s;
++			return &s;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESMagicEffectApplyEvent* e, RE::BSTEventSource<RE::TESMagicEffectApplyEvent>*) override
++		{
++			auto a = e && e->target ? e->target->As<RE::Actor>() : nullptr;
++			if (!a) return RE::BSEventNotifyControl::kContinue;
++			if (FBR::cleanDnB && g_dnbEffects.contains(e->magicEffect) && IsSoiled(a)) {
++				SKSE::GetTaskInterface()->AddTask([h = a->GetHandle()]() { if (auto ap = h.get()) RemoveSoil(ap.get(), "Dirt and Blood"); });
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto mgef = RE::TESForm::LookupByID<RE::EffectSetting>(e->magicEffect);
++			if (!mgef) return RE::BSEventNotifyControl::kContinue;
++			const bool shock = mgef->IsHostile() && mgef->data.resistVariable == RE::ActorValue::kResistShock;
++			const bool fear = mgef->GetArchetype() == RE::EffectSetting::Archetype::kDemoralize;
++			if (a->IsPlayerRef()) {
++				if (shock && BaseOk(a) && FBR::playerShock.on) {
++					Later(300, [h = a->GetHandle()]() {
++						SKSE::GetTaskInterface()->AddTask([h]() {
++							auto ap = h.get();
++							auto p = ap.get();
++							if (!BaseOk(p)) return;
++							Result r = RollTrigger(FBR::playerShock);
++							if (!Any(r) || !CooldownOk(p, FBR::cooldownSec)) return;
++							r = Apply(p, r, false);
++							if (!Any(r)) return;
++							AddLog(std::format("Player {} (shock)", What(r)));
++							SendAccidentEvent(p, "player_soiled", r.pee, r.poop || r.soil);
++							SendFBREvent(p, "player_shock");
++							if (FBR::netPlayer) NetEvent(p, std::format("{} was electrocuted and {}.", p->GetDisplayFullName(), What(r)));
++						});
++					});
++				}
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			if (SeranaManaged(a)) {
++				if (shock && FBR::sShock.on) Later(300, [h = a->GetHandle()]() { SeranaAccident(h, &FBR::sShock, "being electrocuted"); });
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			if (!Eligible(a)) return RE::BSEventNotifyControl::kContinue;
++			if (fear && FBR::fear.on) Later(800, [h = a->GetHandle()]() { GeneralAccident(h, &FBR::fear, "sheer terror"); });
++			else if (shock && FBR::shock.on) Later(300, [h = a->GetHandle()]() { GeneralAccident(h, &FBR::shock, "being electrocuted"); });
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
++		{
++			auto a = e && e->target ? e->target->As<RE::Actor>() : nullptr;
++			if (!a || a->IsPlayerRef()) return RE::BSEventNotifyControl::kContinue;
++			const bool serana = SeranaManaged(a);
++			if (!(serana ? (BaseOk(a) && FBR::sLowHealth.on) : (Eligible(a) && FBR::lowHealth.on))) return RE::BSEventNotifyControl::kContinue;
++			Later(150, [h = a->GetHandle(), serana]() {
++				SKSE::GetTaskInterface()->AddTask([h, serana]() {
++					auto ap = h.get();
++					auto a = ap.get();
++					if (!a || a->IsDead()) return;
++					auto  av = a->AsActorValueOwner();
++					float cur = av->GetActorValue(RE::ActorValue::kHealth), max = av->GetPermanentActorValue(RE::ActorValue::kHealth);
++					const int pct = serana ? FBR::sLowHealthPct.load() : FBR::lowHealthPct.load();
++					if (max <= 0 || cur <= 0 || cur / max * 100.0f > pct) return;
++					{
++						std::scoped_lock l(g_lock);
++						if (!g_lowHealthDone.insert(a->GetFormID()).second) return;
++					}
++					if (serana) SeranaAccident(h, &FBR::sLowHealth, "the fear of dying");
++					else GeneralAccident(h, &FBR::lowHealth, "the fear of dying");
++				});
++			});
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESCombatEvent* e, RE::BSTEventSource<RE::TESCombatEvent>*) override
++		{
++			auto a = e && e->actor ? e->actor->As<RE::Actor>() : nullptr;
++			if (!a) return RE::BSEventNotifyControl::kContinue;
++			if (e->newState.get() == RE::ACTOR_COMBAT_STATE::kNone) {
++				std::scoped_lock l(g_lock);
++				g_lowHealthDone.erase(a->GetFormID());
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			auto t = e->targetActor ? e->targetActor->As<RE::Actor>() : nullptr;
++			if (e->newState.get() != RE::ACTOR_COMBAT_STATE::kCombat || !t) return RE::BSEventNotifyControl::kContinue;
++			RE::Actor* serana = SeranaManaged(a) ? a : (SeranaManaged(t) ? t : nullptr);
++			RE::Actor* other = serana == a ? t : a;
++			if (!serana || !FBR::sPhobia.on || !FearedCreature(other)) return RE::BSEventNotifyControl::kContinue;
++			if (!CdDone(g_lastPhobia, static_cast<float>(FBR::sPhobiaCdHours.load()))) return RE::BSEventNotifyControl::kContinue;
++			{
++				std::scoped_lock l(g_lock);
++				g_lastPhobia = Now();
++			}
++			std::string name = other->GetDisplayFullName();
++			Later(1200, [h = serana->GetHandle(), name]() { SeranaAccident(h, &FBR::sPhobia, "the sight of a " + name, true); });
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* e, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
++		{
++			if (!e || e->oldContainer != 0x14 || e->newContainer == 0) return RE::BSEventNotifyControl::kContinue;
++			auto item = RE::TESForm::LookupByID(e->baseObj);
++			if (!item) return RE::BSEventNotifyControl::kContinue;
++			const RE::FormID target = e->newContainer;
++			SKSE::GetTaskInterface()->AddTask([target, item]() {
++				auto a = RE::TESForm::LookupByID<RE::Actor>(target);
++				if (!a) return;
++				const bool clean = g_diaper[1] && item == g_diaper[1];
++				if (IsSerana(a) && FBR::seranaOn) {
++					const bool liked = clean || item->Is(RE::FormType::Book) || item->Is(RE::FormType::SoulGem) || item->Is(RE::FormType::Ingredient);
++					if (liked) {
++						if (CdDone(g_lastGift, 24.0f)) {
++							{
++								std::scoped_lock l(g_lock);
++								g_lastGift = Now();
++							}
++							ChangeAffinity(1, std::string("gift: ") + item->GetName());
++						}
++					}
++					if (clean && DiaperUser(a)) {
++						if (g_seranaAff < FBR::sDiaperMin.load()) {
++							AddLog("Serana won't wear the diaper yet");
++							SendFBREvent(a, "diaper_refused");
++							Narrate(a, "*The player just handed Serana a clean cloth diaper. She does not trust them enough to admit she needs one: she takes it without a word and buries it at the bottom of her pack, or denies she has any use for it.*");
++							return;
++						}
++					}
++				}
++				if (clean && DiaperUser(a)) {
++					const int worn = WornDiaper(a);
++					if (worn == 1) return;
++					SetDiaper(a, worn, 1, true);
++					AddLog(std::format("{} puts on a clean diaper", a->GetDisplayFullName()));
++					SendFBREvent(a, worn ? "diaper_changed" : "diaper_accepted");
++					DiaperNarrate(a, worn ? std::format("just got a clean cloth diaper from the player and changed out of her {} one.", DiaperName(worn)) : std::string("just accepted a clean cloth diaper from the player and put it on under her clothes."));
++					if (IsSerana(a)) {
++						std::scoped_lock l(g_lock);
++						g_comfortable = false;
++					}
++				}
++			});
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* e, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
++		{
++			if (!e || e->menuName != RE::SleepWaitMenu::MENU_NAME) return RE::BSEventNotifyControl::kContinue;
++			std::scoped_lock l(g_lock);
++			if (e->opening) g_waitStart = GameHours();
++			else if (g_waitStart >= 0) {
++				g_waitedHours += std::max(0.0f, GameHours() - g_waitStart);
++				g_waitStart = -1.0f;
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		// Requests from other mods (Loona Companion): "FearWet_Request", num_arg 1 pee | 2 poop | 4 skip if stained
++		RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* e, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
++		{
++			if (!e || e->eventName != "FearWet_Request" || !e->sender) return RE::BSEventNotifyControl::kContinue;
++			auto a = e->sender->As<RE::Actor>();
++			const int flags = static_cast<int>(e->numArg + 0.5f);
++			SKSE::GetTaskInterface()->AddTask([h = a ? a->GetHandle() : RE::ActorHandle(), flags]() {
++				auto ap = h.get();
++				auto a = ap.get();
++				if (!BaseOk(a) || ((flags & 4) && IsSoiled(a))) return;
++				Result r;
++				r.pee = flags & 1;
++				r.poop = flags & 2;
++				r = Apply(a, r, false);
++				if (Any(r)) SendAccidentEvent(a, r.poop ? "follower_soiled" : "follower_pee", r.pee, r.poop);
++			});
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++
++	// ---------------------------------------------------------------- timers (every second)
++	bool InWater(RE::Actor* a)
++	{
++		if (auto st = a->AsActorState(); st && st->IsSwimming()) return true;
++		const float w = a->GetWaterHeight();
++		return w > -1.0e30f && w - a->GetPositionZ() > 40.0f;
++	}
++
++	void CheckSoil()
++	{
++		std::vector<std::pair<RE::FormID, Soil>> list;
++		{
++			std::scoped_lock l(g_lock);
++			list.assign(g_soiled.begin(), g_soiled.end());
++		}
++		const float now = GameHours();
++		const auto  clock = std::chrono::steady_clock::now();
++		for (auto& [id, soil] : list) {
++			auto a = RE::TESForm::LookupByID<RE::Actor>(id);
++			if (!a) {
++				std::scoped_lock l(g_lock);
++				g_soiled.erase(id);
++				continue;
++			}
++			if (now >= soil.expiry) {
++				RemoveSoil(a, "timer");
++				continue;
++			}
++			if (!a->Is3DLoaded()) continue;
++			if (FBR::cleanDnB && ((g_dnbSoap && a->HasSpell(g_dnbSoap)) || (g_dnbNpcWash && a->HasSpell(g_dnbNpcWash)) || (g_dnbBathing && g_dnbBathing->HasForm(a)))) {
++				RemoveSoil(a, "Dirt and Blood");
++				continue;
++			}
++			if (FBR::cleanWater) {
++				bool clean = false;
++				{
++					std::scoped_lock l(g_lock);
++					if (InWater(a)) {
++						auto [it, fresh] = g_inWaterSince.try_emplace(id, clock);
++						clean = !fresh && clock - it->second >= std::chrono::seconds(FBR::cleanWaterSec.load());
++					} else {
++						g_inWaterSince.erase(id);
++					}
++				}
++				if (clean) RemoveSoil(a, "water");
++			}
++		}
++	}
++
++	void CheckDiapers()
++	{
++		if (!FBR::diapersOn || !g_diaper[1]) return;
++		auto lists = RE::ProcessLists::GetSingleton();
++		if (!lists) return;
++		const float now = Now();
++		for (auto& h : lists->highActorHandles) {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!DiaperUser(a)) continue;
++			const int worn = WornDiaper(a);
++			Diaper    d{};
++			bool      known = false;
++			{
++				std::scoped_lock l(g_lock);
++				auto it = g_diapers.find(a->GetFormID());
++				if (it != g_diapers.end()) {
++					d = it->second;
++					known = true;
++				}
++				if (worn == 0) {
++					g_diapers.erase(a->GetFormID());
++					continue;
++				}
++				if (!known || d.state != worn) {
++					g_diapers[a->GetFormID()] = { worn, now };  // put on by hand
++					continue;
++				}
++			}
++			const float days = (now - d.since) / 24.0f;
++			if (worn == 1 && days >= FBR::diaperDaysWet.load()) {
++				SetDiaper(a, 1, 2, false);
++				SendFBREvent(a, "diaper_wet");
++				AddLog(std::format("{}: diaper is wet after {} days", a->GetDisplayFullName(), FBR::diaperDaysWet.load()));
++				DiaperNarrate(a, "has been wearing the same cloth diaper for days and it is wet now; she needs a clean one soon.");
++			} else if (worn == 2 && days >= FBR::diaperDaysMessy.load()) {
++				SetDiaper(a, 2, 3, false);
++				SendFBREvent(a, "diaper_messy");
++				AddLog(std::format("{}: diaper is messy after {} more days", a->GetDisplayFullName(), FBR::diaperDaysMessy.load()));
++				DiaperNarrate(a, "has gone too long without a change: her cloth diaper is messy now, and she badly needs a clean one.");
++			}
++		}
++	}
++
++	void CheckLeak()
++	{
++		if (!FBR::seranaOn || !FBR::sLeak.on) return;
++		auto a = FindSerana();
++		if (!BaseOk(a) || !IsFollower(a) || a->IsInCombat()) return;
++		const float now = Now();
++		if (g_lastLeak < 0 || now < g_lastLeak) {
++			g_lastLeak = now;
++			return;
++		}
++		if (now - g_lastLeak >= static_cast<float>(FBR::sLeakHours.load())) {
++			g_lastLeak = now;
++			SeranaAccident(a->GetHandle(), &FBR::sLeak, "getting lost in her own thoughts");
++		}
++	}
++
++	void StartTimer()
++	{
++		std::thread([]() {
++			for (int tick = 1;; ++tick) {
++				std::this_thread::sleep_for(1s);
++				if (auto task = SKSE::GetTaskInterface()) {
++					task->AddTask([tick]() {
++						CheckSoil();
++						if (tick % 10 == 0) {
++							CheckDiapers();
++							CheckMilestones();
++						}
++						if (tick % 30 == 0) CheckLeak();
++					});
++				}
++			}
++		}).detach();
++	}
++
++	// ---------------------------------------------------------------- Papyrus natives (FearBodyReactions.pex)
++	std::string DiaperLine(RE::Actor* a)
++	{
++		const int w = DiaperUser(a) ? WornDiaper(a) : 0;
++		if (!w) return "";
++		return std::format(" She is wearing a cloth diaper under her clothes and it is {}.", DiaperName(w));
++	}
++
++	RE::BSFixedString GetSeranaAffinity(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!IsSerana(a) || !FBR::seranaOn) return "";
++		static const char* kTier[] = { "cold: distant, shares nothing personal", "guarded: dry and polite, keeps her secrets",
++			"trusting: lets her guard down a little, accepts small kindnesses", "close: trusts the player deeply, in her own dry way" };
++		std::scoped_lock l(g_lock);
++		const int   v = static_cast<int>(g_seranaAff);
++		std::string s = std::format("Serana's affinity toward the player: {} of 100 ({}).", v, kTier[Tier(g_seranaAff)]);
++		s += DiaperLine(a);
++		if (IsSoiled(a)) s += " She has had an accident recently and has not cleaned up yet.";
++		s += v >= FBR::sPeeMin.load() ? " She would go pee if the player asked." : " She refuses to pee on request.";
++		s += v >= FBR::sFartMin.load() ? " She would even let out a fart on purpose if the player asked." : "";
++		s += CanConfess() ? " She now feels free to confess her secrets to the player." : " She still keeps her secrets and denies them.";
++		return s;
++	}
++
++	RE::BSFixedString GetStatus(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!a || IsSerana(a) || !IsFemale(a) || IsChildActor(a)) return "";
++		std::string s;
++		if (IsSoiled(a)) s += std::format("{} has soiled herself recently: there is a brown stain and a foul smell.", a->GetDisplayFullName());
++		s += DiaperLine(a);
++		return s;
++	}
++
++	bool SeranaOk(RE::Actor* a) { return IsSerana(a) && FBR::seranaOn && FBR::netActions; }
++
++	bool Compliment_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return SeranaOk(a) && CdDone(g_lastCompliment, 24.0f); }
++	void Compliment_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Compliment_IsEligible(nullptr, a)) return;
++		{ std::scoped_lock l(g_lock); g_lastCompliment = Now(); }
++		ChangeAffinity(1, "compliment");
++	}
++	bool Insult_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return SeranaOk(a) && CdDone(g_lastInsult, 12.0f); }
++	void Insult_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Insult_IsEligible(nullptr, a)) return;
++		{ std::scoped_lock l(g_lock); g_lastInsult = Now(); }
++		ChangeAffinity(-2, "insult");
++	}
++	bool Mock_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return SeranaOk(a) && CdDone(g_lastMock, 12.0f); }
++	void Mock_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Mock_IsEligible(nullptr, a)) return;
++		{ std::scoped_lock l(g_lock); g_lastMock = Now(); }
++		ChangeAffinity(-5, "mocked for her accidents");
++	}
++	bool Comfort_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		std::scoped_lock l(g_lock);
++		return SeranaOk(a) && g_comfortable && Now() - g_lastSAccident < 2.0f;
++	}
++	void Comfort_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Comfort_IsEligible(nullptr, a)) return;
++		{ std::scoped_lock l(g_lock); g_comfortable = false; }
++		ChangeAffinity(2, "comforted after an accident");
++	}
++	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return SeranaOk(a) && g_pnoQuest && a->Is3DLoaded() && !a->IsInCombat() && g_seranaAff >= FBR::sPeeMin.load() && CdDone(g_lastSPee, static_cast<float>(FBR::sPeeCdHours.load()));
++	}
++	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Pee_IsEligible(nullptr, a)) return;
++		{ std::scoped_lock l(g_lock); g_lastSPee = Now(); }
++		PNOExcrete(a, 1);
++		AddLog("Serana went to pee because you asked");
++	}
++	bool Fart_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return SeranaOk(a) && a->Is3DLoaded() && g_seranaAff >= FBR::sFartMin.load() && CdDone(g_lastSFart, static_cast<float>(FBR::sFartCdHours.load()));
++	}
++	void Fart_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Fart_IsEligible(nullptr, a)) return;
++		{ std::scoped_lock l(g_lock); g_lastSFart = Now(); }
++		PlayFart(a);
++		AddLog("Serana farted because you asked");
++	}
++
++	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
++	{
++		constexpr auto S = "FearBodyReactions";
++		vm->RegisterFunction("GetSeranaAffinity", S, GetSeranaAffinity);
++		vm->RegisterFunction("GetStatus", S, GetStatus);
++		vm->RegisterFunction("Compliment_IsEligible", S, Compliment_IsEligible);
++		vm->RegisterFunction("Compliment_Execute", S, Compliment_Execute);
++		vm->RegisterFunction("Insult_IsEligible", S, Insult_IsEligible);
++		vm->RegisterFunction("Insult_Execute", S, Insult_Execute);
++		vm->RegisterFunction("Mock_IsEligible", S, Mock_IsEligible);
++		vm->RegisterFunction("Mock_Execute", S, Mock_Execute);
++		vm->RegisterFunction("Comfort_IsEligible", S, Comfort_IsEligible);
++		vm->RegisterFunction("Comfort_Execute", S, Comfort_Execute);
++		vm->RegisterFunction("Pee_IsEligible", S, Pee_IsEligible);
++		vm->RegisterFunction("Pee_Execute", S, Pee_Execute);
++		vm->RegisterFunction("Fart_IsEligible", S, Fart_IsEligible);
++		vm->RegisterFunction("Fart_Execute", S, Fart_Execute);
++		return true;
++	}
++
++	void SNStatic(const char* fn, RE::BSScript::IFunctionArguments* args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		vm->DispatchStaticCall("SkyrimNetApi", fn, args, cb);
++	}
++
++	void SNAction(const char* name, const char* desc, const char* prefix)
++	{
++		const std::string elig = std::string(prefix) + "_IsEligible", exec = std::string(prefix) + "_Execute";
++		SNStatic("RegisterAction", RE::MakeFunctionArguments(RE::BSFixedString(name), RE::BSFixedString(desc), RE::BSFixedString("FearBodyReactions"), RE::BSFixedString(elig.c_str()),
++			RE::BSFixedString("FearBodyReactions"), RE::BSFixedString(exec.c_str()), RE::BSFixedString(""), RE::BSFixedString("PAPYRUS"), static_cast<std::int32_t>(1),
++			RE::BSFixedString("{}"), RE::BSFixedString(""), RE::BSFixedString("")));
++	}
++
++	void RegisterSkyrimNet()
++	{
++		if (!g_skyrimNet || !FBR::net) return;
++		SNStatic("RegisterDecorator", RE::MakeFunctionArguments(RE::BSFixedString("fbr_serana_affinity"), RE::BSFixedString("FearBodyReactions"), RE::BSFixedString("GetSeranaAffinity")));
++		SNStatic("RegisterDecorator", RE::MakeFunctionArguments(RE::BSFixedString("fbr_status"), RE::BSFixedString("FearBodyReactions"), RE::BSFixedString("GetStatus")));
++		if (!FBR::netActions) return;
++		SNAction("SeranaTakesCompliment", "Serana only. Use when the player sincerely compliments, praises or thanks Serana, or is genuinely kind to her.", "Compliment");
++		SNAction("SeranaFeelsInsulted", "Serana only. Use when the player insults Serana, belittles her or treats her with contempt.", "Insult");
++		SNAction("SeranaMockedForAccident", "Serana only. Use when the player mocks or laughs at Serana for wetting or soiling herself, her diaper or her smell.", "Mock");
++		SNAction("SeranaComforted", "Serana only. Use when the player kindly comforts or reassures Serana right after she had an accident.", "Comfort");
++		SNAction("SeranaGoesToPee", "Serana only. Use when the player asks Serana to go pee and she agrees: she steps aside and pees on purpose.", "Pee");
++		SNAction("SeranaFartsOnRequest", "Serana only. Use when the player asks Serana to fart and she goes along with it, letting out a short fart on purpose.", "Fart");
++		logger::info("SkyrimNet decorators and actions registered");
++	}
++
++	// ---------------------------------------------------------------- co-save
++	constexpr std::uint32_t kSerID = 'FBRX';
++	void W(SKSE::SerializationInterface* s, const std::string& str)
++	{
++		const auto n = static_cast<std::uint32_t>(str.size());
++		s->WriteRecordData(n);
++		s->WriteRecordData(str.data(), n);
++	}
++	bool Rd(SKSE::SerializationInterface* s, std::string& out)
++	{
++		std::uint32_t n = 0;
++		if (!s->ReadRecordData(n) || n > 4096) return false;
++		out.resize(n);
++		return n == 0 || s->ReadRecordData(out.data(), n);
++	}
++
++	void OnSave(SKSE::SerializationInterface* s)
++	{
++		std::scoped_lock l(g_lock);
++		if (s->OpenRecord('SOIL', 1)) {
++			s->WriteRecordData(static_cast<std::uint32_t>(g_soiled.size()));
++			for (auto& [id, v] : g_soiled) {
++				s->WriteRecordData(id);
++				s->WriteRecordData(v.expiry);
++				s->WriteRecordData(v.slot);
++			}
++		}
++		if (s->OpenRecord('DIAP', 1)) {
++			s->WriteRecordData(static_cast<std::uint32_t>(g_diapers.size()));
++			for (auto& [id, v] : g_diapers) {
++				s->WriteRecordData(id);
++				s->WriteRecordData(v.state);
++				s->WriteRecordData(v.since);
++			}
++		}
++		if (s->OpenRecord('SERA', 1)) {
++			for (float v : { g_waitedHours, g_seranaAff, g_lastCompliment, g_lastGift, g_lastInsult, g_lastMock, g_lastSPee, g_lastSFart, g_lastLeak, g_lastPhobia, g_lastSAccident }) s->WriteRecordData(v);
++			s->WriteRecordData(g_milestoneMask);
++			s->WriteRecordData(g_day);
++			s->WriteRecordData(g_gained);
++			s->WriteRecordData(g_lost);
++			s->WriteRecordData(static_cast<std::uint32_t>(g_log.size()));
++			for (auto& line : g_log) W(s, line);
++		}
++	}
++
++	void Reset()
++	{
++		std::scoped_lock l(g_lock);
++		g_soiled.clear();
++		g_diapers.clear();
++		g_waitedHours = 0;
++		g_seranaAff = 0;
++		g_milestoneMask = 0;
++		g_day = -1;
++		g_gained = g_lost = 0;
++		g_lastCompliment = g_lastGift = g_lastInsult = g_lastMock = g_lastSPee = g_lastSFart = g_lastPhobia = g_lastSAccident = -1e9f;
++		g_lastLeak = -1.0f;
++		g_comfortable = false;
++		g_log.clear();
++		g_lastAcc.clear();
++		g_inWaterSince.clear();
++		g_lowHealthDone.clear();
++		g_waitStart = -1.0f;
++	}
++
++	void OnLoad(SKSE::SerializationInterface* s)
++	{
++		Reset();
++		std::uint32_t type, version, length;
++		std::scoped_lock l(g_lock);
++		while (s->GetNextRecordInfo(type, version, length)) {
++			if (type == 'SOIL') {
++				std::uint32_t n = 0;
++				s->ReadRecordData(n);
++				for (std::uint32_t i = 0; i < n; ++i) {
++					RE::FormID id = 0, nid = 0;
++					Soil       v{};
++					s->ReadRecordData(id);
++					s->ReadRecordData(v.expiry);
++					s->ReadRecordData(v.slot);
++					if (s->ResolveFormID(id, nid)) g_soiled[nid] = v;
++				}
++			} else if (type == 'DIAP') {
++				std::uint32_t n = 0;
++				s->ReadRecordData(n);
++				for (std::uint32_t i = 0; i < n; ++i) {
++					RE::FormID id = 0, nid = 0;
++					Diaper     v{};
++					s->ReadRecordData(id);
++					s->ReadRecordData(v.state);
++					s->ReadRecordData(v.since);
++					if (s->ResolveFormID(id, nid)) g_diapers[nid] = v;
++				}
++			} else if (type == 'SERA') {
++				for (float* v : { &g_waitedHours, &g_seranaAff, &g_lastCompliment, &g_lastGift, &g_lastInsult, &g_lastMock, &g_lastSPee, &g_lastSFart, &g_lastLeak, &g_lastPhobia, &g_lastSAccident }) s->ReadRecordData(*v);
++				s->ReadRecordData(g_milestoneMask);
++				s->ReadRecordData(g_day);
++				s->ReadRecordData(g_gained);
++				s->ReadRecordData(g_lost);
++				std::uint32_t n = 0;
++				s->ReadRecordData(n);
++				for (std::uint32_t i = 0; i < n && i < 40; ++i) {
++					std::string line;
++					if (!Rd(s, line)) break;
++					g_log.push_back(line);
++				}
++			}
++		}
++	}
++
++	void OnRevert(SKSE::SerializationInterface*) { Reset(); }
++
++	// ---------------------------------------------------------------- startup
++	int CountFiles(const char* fmt)
++	{
++		int n = 0;
++		for (int i = 1; i <= 40; ++i) {
++			std::error_code ec;
++			if (!std::filesystem::exists(std::vformat(fmt, std::make_format_args(i)), ec)) break;
++			n = i;
++		}
++		return n;
++	}
++
++	void ClearStale()
++	{
++		auto check = [](RE::Actor* a) {
++			if (!a || !a->Is3DLoaded()) return;
++			{
++				std::scoped_lock l(g_lock);
++				if (g_soiled.contains(a->GetFormID())) return;
++			}
++			if (HasOurStain(a, FBR::soilSlot.load())) ClearOverlay(a, FBR::soilSlot.load());
++		};
++		check(RE::PlayerCharacter::GetSingleton());
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& h : lists->highActorHandles) {
++				if (auto ap = h.get()) check(ap.get());
++			}
++		}
++	}
++
++	void BuildPickList()
++	{
++		g_pick.clear();
++		auto dh = RE::TESDataHandler::GetSingleton();
++		if (!dh) return;
++		std::unordered_set<std::string> seen;
++		for (auto* npc : dh->GetFormArray<RE::TESNPC>()) {
++			if (!npc || npc->GetSex() != RE::SEX::kFemale) continue;
++			const char* name = npc->GetName();
++			if (!name || !*name) continue;
++			auto race = npc->GetRace();
++			if (!race || race->data.flags.any(RE::RACE_DATA::Flag::kChild)) continue;
++			auto file = npc->GetFile(0);
++			if (!file) continue;
++			const std::uint32_t local = file->IsLight() ? (npc->GetFormID() & 0xFFF) : (npc->GetFormID() & 0xFFFFFF);
++			const std::string   key = std::format("{}|{:X}", file->GetFilename(), local);
++			if (!seen.insert(key).second) continue;
++			g_pick.push_back({ name, std::string(file->GetFilename()), local });
++		}
++		std::ranges::sort(g_pick, [](auto& a, auto& b) { return a.name < b.name; });
++		logger::info("NPC picker: {} women", g_pick.size());
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			auto dh = RE::TESDataHandler::GetSingleton();
++			g_npcKw = RE::TESForm::LookupByID<RE::BGSKeyword>(kActorTypeNPC);
++			g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
++			g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
++			g_seranaNPC = dh->LookupForm<RE::TESNPC>(0x2B74, "Dawnguard.esm");
++			for (int s = 1; s <= 3; ++s) g_diaper[s] = dh->LookupForm<RE::TESObjectARMO>(kDiaper[s], kABDLFile);
++			if (dh->LookupModByName(kDnBFile)) {
++				g_dnbSoap = dh->LookupForm<RE::SpellItem>(0x800, kDnBFile);
++				g_dnbNpcWash = dh->LookupForm<RE::SpellItem>(0x81C, kDnBFile);
++				g_dnbBathing = dh->LookupForm<RE::BGSListForm>(0xDC4, kDnBFile);
++				for (RE::FormID fx : { 0x803u, 0x813u, 0xDE7u, 0x830u, 0x85Fu }) {
++					if (auto e = dh->LookupForm<RE::EffectSetting>(fx, kDnBFile)) g_dnbEffects.insert(e->GetFormID());
++				}
++			}
++			for (auto* q : dh->GetFormArray<RE::TESQuest>()) {
++				const char* ed = q ? q->GetFormEditorID() : nullptr;
++				if (!ed) continue;
++				for (auto& ms : g_milestones) {
++					if (std::string_view(ed) == ms.edid) ms.quest = q;
++				}
++				if (std::string_view(ed) == "DLC1VQ08") g_kindredJudgment = q;
++			}
++			g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++			g_tex3BA = CountFiles("Data/textures/actors/character/FearBodyReactions/soil{}.dds");
++			g_texUBE = CountFiles("Data/textures/actors/character/FearBodyReactions/soil{}_ube.dds");
++			g_sounds = CountFiles("Data/Sound/FX/FearBodyReactions/fart{}.wav");
++			ResolveLists();
++			BuildPickList();
++			logger::info("PNO {} | Serana {} | diapers {} | D&B {} | SkyrimNet {} | stains 3BA {} UBE {} | farts {} | Kindred Judgment {}",
++				g_pnoQuest != nullptr, g_seranaNPC != nullptr, g_diaper[1] != nullptr, g_dnbSoap != nullptr, g_skyrimNet, g_tex3BA, g_texUBE, g_sounds, g_kindredJudgment != nullptr);
++
++			if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
++				holder->AddEventSink<RE::TESMagicEffectApplyEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESCombatEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
++			}
++			if (auto ui = RE::UI::GetSingleton()) ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
++			if (auto src = SKSE::GetModCallbackEventSource()) src->AddEventSink(Sinks::Get());
++			StartTimer();
++			FBR::RegisterMenu();
++		} else if (m->type == SKSE::MessagingInterface::kPostLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
++			{
++				std::scoped_lock l(g_lock);
++				g_lastAcc.clear();
++				g_inWaterSince.clear();
++				g_lowHealthDone.clear();
++			}
++			RegisterSkyrimNet();
++			if (m->type == SKSE::MessagingInterface::kPostLoadGame) {
++				Later(3000, []() { SKSE::GetTaskInterface()->AddTask([]() { ClearStale(); }); });
++				Later(10000, []() { SKSE::GetTaskInterface()->AddTask([]() { ClearStale(); }); });
++			}
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "FearBodyReactions.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		const auto b = s.find_first_not_of(" \t\r\n"), e = s.find_last_not_of(" \t\r\n");
++		return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
++	}
++
++	struct IntS
++	{
++		const char*       key;
++		std::atomic<int>* v;
++		int               lo, hi;
++	};
++	struct BoolS
++	{
++		const char*        key;
++		std::atomic<bool>* v;
++	};
++	const IntS kInts[] = {
++		{ "iCooldownSec", &FBR::cooldownSec, 0, 3600 }, { "iLowHealthPct", &FBR::lowHealthPct, 1, 99 }, { "iFartVolume", &FBR::fartVolume, 0, 200 },
++		{ "iSoilAlpha", &FBR::soilAlpha, 0, 100 }, { "iSoilSlot", &FBR::soilSlot, 1, 32 }, { "iSoilMinHours", &FBR::soilMinHours, 1, 600 },
++		{ "iSoilMaxHours", &FBR::soilMaxHours, 1, 600 }, { "iCleanWaterSec", &FBR::cleanWaterSec, 1, 60 },
++		{ "iSLeakHours", &FBR::sLeakHours, 1, 600 }, { "iSPhobiaCdHours", &FBR::sPhobiaCdHours, 0, 300 }, { "iSLowHealthPct", &FBR::sLowHealthPct, 1, 99 },
++		{ "iSCooldownSec", &FBR::sCooldownSec, 0, 3600 }, { "iSCleanMinHours", &FBR::sCleanMinHours, 1, 48 }, { "iSCleanMaxHours", &FBR::sCleanMaxHours, 1, 48 },
++		{ "iSPeeMin", &FBR::sPeeMin, -100, 100 }, { "iSFartMin", &FBR::sFartMin, -100, 100 }, { "iSDiaperMin", &FBR::sDiaperMin, -100, 100 },
++		{ "iSConfessMin", &FBR::sConfessMin, -100, 100 }, { "iSConfessMode", &FBR::sConfessMode, 0, 2 }, { "iSPeeCdHours", &FBR::sPeeCdHours, 0, 72 },
++		{ "iSFartCdHours", &FBR::sFartCdHours, 0, 72 }, { "iSGainCap", &FBR::sGainCap, 1, 50 }, { "iSLossCap", &FBR::sLossCap, 1, 50 },
++		{ "iDiaperDaysWet", &FBR::diaperDaysWet, 1, 30 }, { "iDiaperDaysMessy", &FBR::diaperDaysMessy, 1, 30 },
++	};
++	const BoolS kBools[] = {
++		{ "bEnabled", &FBR::enabled }, { "bFollowers", &FBR::followers }, { "bNpcs", &FBR::npcs }, { "bSoilOverlay", &FBR::soilOverlay },
++		{ "bCleanWater", &FBR::cleanWater }, { "bCleanDnB", &FBR::cleanDnB }, { "bSerana", &FBR::seranaOn }, { "bSPhobiaNet", &FBR::sPhobiaNet },
++		{ "bSBlockStained", &FBR::sBlockStained }, { "bDiapers", &FBR::diapersOn }, { "bDiapersOthers", &FBR::diapersOthers },
++		{ "bDiaperOverflow", &FBR::diaperOverflow }, { "bNet", &FBR::net }, { "bNetFollowers", &FBR::netFollowers }, { "bNetNpcs", &FBR::netNpcs },
++		{ "bNetPlayer", &FBR::netPlayer }, { "bNetCause", &FBR::netCause }, { "bNetActions", &FBR::netActions },
++	};
++	const char* kListKeys[FBR::kListCount] = { "Npc", "Blacklist", "NoStain" };
++}
++
++namespace FBR
++{
++	std::vector<ListedNpc> GetList(int l)
++	{
++		std::scoped_lock lk(g_listLock);
++		return g_lists[l];
++	}
++
++	void AddToList(int l, const PickEntry& n)
++	{
++		{
++			std::scoped_lock lk(g_listLock);
++			for (auto& x : g_lists[l]) {
++				if (x.localId == n.localId && x.file == n.file) return;
++			}
++			g_lists[l].push_back({ n.file, n.localId, n.name });
++		}
++		ResolveLists();
++		SaveSettings();
++	}
++
++	void RemoveFromList(int l, std::size_t i)
++	{
++		{
++			std::scoped_lock lk(g_listLock);
++			if (i >= g_lists[l].size()) return;
++			g_lists[l].erase(g_lists[l].begin() + static_cast<std::ptrdiff_t>(i));
++		}
++		ResolveLists();
++		SaveSettings();
++	}
++
++	std::vector<PickEntry> SearchNpcs(const std::string& f, std::size_t max)
++	{
++		std::vector<PickEntry> out;
++		const std::string      lf = Lower(f);
++		for (auto& p : g_pick) {
++			if (lf.empty() || Lower(p.name).find(lf) != std::string::npos) {
++				out.push_back(p);
++				if (out.size() >= max) break;
++			}
++		}
++		return out;
++	}
++
++	Status GetStatus()
++	{
++		Status s;
++		s.pno = g_pnoQuest != nullptr;
++		s.dnb = g_dnbSoap != nullptr;
++		s.net = g_skyrimNet;
++		s.diapers = g_diaper[1] != nullptr;
++		s.serana = g_seranaNPC != nullptr;
++		s.textures3BA = g_tex3BA;
++		s.texturesUBE = g_texUBE;
++		s.sounds = g_sounds;
++		std::scoped_lock l(g_lock);
++		s.seranaAffinity = static_cast<int>(g_seranaAff);
++		auto ser = FindSerana();
++		s.seranaDiaper = ser ? WornDiaper(ser) : 0;
++		s.harkonGone = HarkonGone();
++		s.canConfess = CanConfess();
++		s.log = g_log;
++		return s;
++	}
++
++	const char* TierName(int a)
++	{
++		static const char* k[] = { "Cold", "Guarded", "Trusting", "Close" };
++		return k[Tier(static_cast<float>(a))];
++	}
++
++	void CleanPlayer()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto p = RE::PlayerCharacter::GetSingleton();
++			if (!p) return;
++			if (IsSoiled(p)) RemoveSoil(p, "menu");
++			else ClearOverlay(p, soilSlot.load());
++		});
++	}
++
++	void CleanAll()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			std::vector<RE::FormID> ids;
++			{
++				std::scoped_lock l(g_lock);
++				for (auto& [id, v] : g_soiled) ids.push_back(id);
++			}
++			for (auto id : ids) {
++				if (auto a = RE::TESForm::LookupByID<RE::Actor>(id)) RemoveSoil(a, "menu");
++			}
++			ClearStale();
++		});
++	}
++
++	void OrderPee()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto a = FindSerana();
++			if (!a) { RE::DebugNotification("Serana isn't here."); return; }
++			if (g_seranaAff < sPeeMin.load()) { RE::DebugNotification("Serana: \"Absolutely not.\""); return; }
++			if (!CdDone(g_lastSPee, static_cast<float>(sPeeCdHours.load()))) { RE::DebugNotification("Serana: \"I just went.\""); return; }
++			{ std::scoped_lock l(g_lock); g_lastSPee = Now(); }
++			PNOExcrete(a, 1);
++			AddLog("Serana went to pee (menu)");
++			Narrate(a, "*The player asked Serana to go pee, and with a sigh she agreed and stepped aside to do it.*");
++		});
++	}
++
++	void OrderFart()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto a = FindSerana();
++			if (!a) { RE::DebugNotification("Serana isn't here."); return; }
++			if (g_seranaAff < sFartMin.load()) { RE::DebugNotification("Serana: \"Excuse me?\""); return; }
++			if (!CdDone(g_lastSFart, static_cast<float>(sFartCdHours.load()))) { RE::DebugNotification("Serana: \"Give it a while.\""); return; }
++			{ std::scoped_lock l(g_lock); g_lastSFart = Now(); }
++			PlayFart(a);
++			AddLog("Serana farted (menu)");
++			Narrate(a, "*The player asked Serana to fart, and she rolled her eyes and actually did it, a short little fart, then pretended to be offended.*");
++		});
++	}
++
++	void ChangeDiaperOnTarget()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			RE::NiPointer<RE::TESObjectREFR> ref;
++			if (auto pick = RE::CrosshairPickData::GetSingleton()) ref = pick->target.get();
++			if (!ref || !ref->As<RE::Actor>()) ref = RE::Console::GetSelectedRef();
++			auto a = ref ? ref->As<RE::Actor>() : nullptr;
++			if (!DiaperUser(a)) { RE::DebugNotification("Look at a woman who uses diapers first."); return; }
++			if (!HasItem(a, g_diaper[1])) { RE::DebugNotification("She has no clean diaper: give her one."); return; }
++			const int worn = WornDiaper(a);
++			if (worn == 1) { RE::DebugNotification("Her diaper is still clean."); return; }
++			SetDiaper(a, worn, 1, true);
++			SendFBREvent(a, "diaper_changed");
++			DiaperNarrate(a, "just had her cloth diaper changed by the player and is clean again.");
++			AddLog(std::format("{}: diaper changed", a->GetDisplayFullName()));
++		});
++	}
++
++	void ResetSerana()
++	{
++		std::scoped_lock l(g_lock);
++		g_seranaAff = 0;
++		g_milestoneMask = 0;
++		g_gained = g_lost = 0;
++		AddLog("Serana's affinity reset (Dawnguard milestones will be counted again)");
++	}
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		while (std::getline(f, line)) {
++			line = Trim(line);
++			const auto eq = line.find('=');
++			if (line.empty() || line[0] == ';' || line[0] == '[' || eq == std::string::npos) continue;
++			const auto k = Trim(line.substr(0, eq));
++			const auto val = Trim(line.substr(eq + 1));
++			bool       isList = false;
++			for (int l = 0; l < kListCount; ++l) {
++				if (k != kListKeys[l]) continue;
++				isList = true;
++				const auto p1 = val.find('|'), p2 = p1 == std::string::npos ? p1 : val.find('|', p1 + 1);
++				if (p1 == std::string::npos) break;
++				try {
++					ListedNpc n{ Trim(val.substr(0, p1)), static_cast<std::uint32_t>(std::stoul(val.substr(p1 + 1, p2 == std::string::npos ? std::string::npos : p2 - p1 - 1), nullptr, 16)), p2 == std::string::npos ? "" : Trim(val.substr(p2 + 1)) };
++					std::scoped_lock lk(g_listLock);
++					g_lists[l].push_back(std::move(n));
++				} catch (...) {
++				}
++			}
++			if (isList) continue;
++			long long v = 0;
++			try {
++				v = std::stoll(val);
++			} catch (...) {
++				continue;
++			}
++			for (auto& s : kInts) {
++				if (k == s.key) *s.v = std::clamp(static_cast<int>(v), s.lo, s.hi);
++			}
++			for (auto& s : kBools) {
++				if (k == s.key) *s.v = v != 0;
++			}
++			if (k == "iCreatureMask") creatureMask = static_cast<std::uint32_t>(v);
++			auto trig = [&](Trigger* t) {
++				const std::string key = t->key;
++				if (k == "b" + key) t->on = v != 0;
++				else if (k == "i" + key + "Pee") t->pee = std::clamp(static_cast<int>(v), 0, 100);
++				else if (k == "i" + key + "Poop") t->poop = std::clamp(static_cast<int>(v), 0, 100);
++				else if (k == "i" + key + "Soil") t->soil = std::clamp(static_cast<int>(v), 0, 100);
++				else if (k == "i" + key + "Fart") t->fart = std::clamp(static_cast<int>(v), 0, 100);
++			};
++			for (auto* t : kTriggers) trig(t);
++			for (auto* t : kSeranaTriggers) trig(t);
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) return;
++		f << "[Fear Body Reactions]\n";
++		for (auto& s : kBools) f << s.key << " = " << int(s.v->load()) << "\n";
++		for (auto& s : kInts) f << s.key << " = " << s.v->load() << "\n";
++		f << "iCreatureMask = " << creatureMask.load() << "\n\n[Triggers]\n";
++		auto trig = [&](Trigger* t) {
++			f << "b" << t->key << " = " << int(t->on.load()) << "\n"
++			  << "i" << t->key << "Pee = " << t->pee.load() << "\n"
++			  << "i" << t->key << "Poop = " << t->poop.load() << "\n"
++			  << "i" << t->key << "Soil = " << t->soil.load() << "\n"
++			  << "i" << t->key << "Fart = " << t->fart.load() << "\n";
++		};
++		for (auto* t : kTriggers) trig(t);
++		for (auto* t : kSeranaTriggers) trig(t);
++		f << "\n[Lists]\n";
++		std::scoped_lock lk(g_listLock);
++		for (int l = 0; l < kListCount; ++l) {
++			for (auto& n : g_lists[l]) f << kListKeys[l] << " = " << n.file << "|" << std::format("{:X}", n.localId) << "|" << n.name << "\n";
++		}
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	logger::info("Fear Body Reactions loaded");
++	FBR::LoadSettings();
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	SKSE::GetPapyrusInterface()->Register(RegisterNatives);
++	if (auto ser = SKSE::GetSerializationInterface()) {
++		ser->SetUniqueID(kSerID);
++		ser->SetSaveCallback(OnSave);
++		ser->SetLoadCallback(OnLoad);
++		ser->SetRevertCallback(OnRevert);
++	}
++	return true;
++}
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-13 16:32:44.841856057 -0500
++++ cf/lc/main.cpp	2026-12-13 16:32:31.806087627 -0500
+@@ -823,7 +823,7 @@
+ 		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
+ 		g_dialogueFollower = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
+ 		g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
+-		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr;
++		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
+ 		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
+ 		logger::info("Loona: npc {} ref {} power {} | Light Foot {} | PNO {} | FearWet {} | SkyrimNet {}",
+ 			g_npc != nullptr, g_loona != nullptr, g_callSpell != nullptr, g_lightFoot != nullptr, g_pnoQuest != nullptr, g_fearWet, g_skyrimNet);
+diff -ruN base_now/src/Menu.cpp cf/src/Menu.cpp
+--- base_now/src/Menu.cpp	2026-12-13 16:32:44.805194989 -0500
++++ cf/src/Menu.cpp	2026-12-13 16:32:31.805273725 -0500
+@@ -125,7 +125,7 @@
+ 		}
+ 
+ 		PullFromSettings();
+-		SKSEMenuFramework::SetSection("Corpse Farts");
++		SKSEMenuFramework::SetSection("Death Soiling");
+ 		SKSEMenuFramework::AddSectionItem("Settings", Render);
+ 		logger::info("Menu registered in SKSE Menu Framework");
+ 	}
+diff -ruN base_now/src/Settings.cpp cf/src/Settings.cpp
+--- base_now/src/Settings.cpp	2026-12-13 16:32:44.805296365 -0500
++++ cf/src/Settings.cpp	2026-12-13 16:32:31.805458351 -0500
+@@ -21,6 +21,9 @@
+ 
+ 		std::ifstream file(kPath);
+ 		if (!file.is_open()) {
++			file.open(kOldPath);  // keep your old Corpse Farts settings
++		}
++		if (!file.is_open()) {
+ 			logger::info("{} not found, using defaults", kPath);
+ 			return;
+ 		}
+diff -ruN base_now/src/Settings.h cf/src/Settings.h
+--- base_now/src/Settings.h	2026-12-13 16:32:44.797152249 -0500
++++ cf/src/Settings.h	2026-12-13 16:32:31.805367856 -0500
+@@ -1,10 +1,11 @@
+ #pragma once
+ 
+-// Ajustes del mod. Se guardan en Data/SKSE/Plugins/CorpseFarts.ini
++// Ajustes del mod. Se guardan en Data/SKSE/Plugins/DeathSoiling.ini
+ // (con MO2 el archivo guardado aparece en Overwrite).
+ namespace Settings
+ {
+-	inline constexpr auto kPath = "Data/SKSE/Plugins/CorpseFarts.ini";
++	inline constexpr auto kPath = "Data/SKSE/Plugins/DeathSoiling.ini";
++	inline constexpr auto kOldPath = "Data/SKSE/Plugins/CorpseFarts.ini";
+ 
+ 	inline std::atomic<int>   femaleChance{ 10 };   // % mujeres
+ 	inline std::atomic<int>   maleChance{ 5 };      // % hombres
+diff -ruN base_now/src/main.cpp cf/src/main.cpp
+--- base_now/src/main.cpp	2026-12-13 16:32:44.805398711 -0500
++++ cf/src/main.cpp	2026-12-13 16:32:31.805139488 -0500
+@@ -292,6 +292,38 @@
+ 	// -----------------------------------------------------------------------
+ 	// CUANDO ALGUIEN MUERE
+ 	// -----------------------------------------------------------------------
++	// Fear Body Reactions stain on the body? Then Death Soiling leaves this corpse alone.
++	bool HasFBRStain(RE::Actor* a)
++	{
++		auto root = a ? a->Get3D(false) : nullptr;
++		if (!root) {
++			return false;
++		}
++		for (int i = 0; i < 32; ++i) {
++			auto obj = root->GetObjectByName(RE::BSFixedString(std::format("Body [Ovl{}]", i).c_str()));
++			auto geom = obj ? netimmerse_cast<RE::BSGeometry*>(obj) : nullptr;
++			if (!geom) {
++				continue;
++			}
++			auto prop = geom->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get();
++			auto sp = prop ? netimmerse_cast<RE::BSLightingShaderProperty*>(prop) : nullptr;
++			if (!sp || !sp->material) {
++				continue;
++			}
++			auto        mat = static_cast<RE::BSLightingShaderMaterialBase*>(sp->material);
++			const char* path = mat->textureSet ? mat->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
++			if (!path) {
++				continue;
++			}
++			std::string lower(path);
++			std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++			if (lower.find("fearbodyreactions") != std::string::npos) {
++				return true;
++			}
++		}
++		return false;
++	}
++
+ 	class DeathSink : public RE::BSTEventSink<RE::TESDeathEvent>
+ 	{
+ 	public:
+@@ -317,6 +349,11 @@
+ 				return RE::BSEventNotifyControl::kContinue;
+ 			}
+ 
++			if (HasFBRStain(victim)) {
++				logger::info("{} already soiled by Fear Body Reactions: skipped", victim->GetDisplayFullName());
++				return RE::BSEventNotifyControl::kContinue;
++			}
++
+ 			auto base = victim->GetActorBase();
+ 			const bool female = base && base->GetSex() == RE::SEX::kFemale;
+ 			const int  chance = female ? Settings::femaleChance.load() : Settings::maleChance.load();
+@@ -374,7 +411,7 @@
+ 		if (!dir) {
+ 			return;
+ 		}
+-		auto path = *dir / "CorpseFarts.log";
++		auto path = *dir / "DeathSoiling.log";
+ 		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path.string(), true);
+ 		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
+ 		log->set_level(spdlog::level::info);
+@@ -388,7 +425,7 @@
+ {
+ 	SKSE::Init(a_skse);
+ 	SetupLog();
+-	logger::info("Corpse Farts loaded");
++	logger::info("Death Soiling loaded");
+ 
+ 	Settings::Load();
+ 
+diff -ruN base_now/xmake.lua cf/xmake.lua
+--- base_now/xmake.lua	2026-12-13 16:32:44.837280166 -0500
++++ cf/xmake.lua	2026-12-13 16:32:31.805561717 -0500
+@@ -12,13 +12,13 @@
+ 
+ add_rules("mode.debug", "mode.releasedbg")
+ 
+-target("CorpseFarts")
++target("DeathSoiling")
+     set_version("1.0.0")
+     add_deps("commonlibsse-ng")
+     add_rules("commonlibsse-ng.plugin", {
+-        name = "CorpseFarts",
++        name = "DeathSoiling",
+         author = "CorpseFarts",
+-        description = "Los cadaveres a veces se pedorrean unos segundos despues de morir"
++        description = "Death Soiling: corpses sometimes fart and soil themselves after dying"
+     })
+ 
+     add_files("src/**.cpp")
+@@ -115,3 +115,18 @@
+     add_headerfiles("lc/**.h")
+     add_includedirs("lc", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Fear Body Reactions (FearWet + Serana's Secret revamp)
++target("FearBodyReactions")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "FearBodyReactions",
++        author = "CorpseFarts",
++        description = "Fear Body Reactions: fear accidents, Serana, diapers, SkyrimNet"
++    })
++
++    add_files("fbr/**.cpp")
++    add_headerfiles("fbr/**.h")
++    add_includedirs("fbr", "src")
++    set_pcxxheader("src/pch.h")

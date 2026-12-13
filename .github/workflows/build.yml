@@ -40,8 +40,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist/SKSE/Plugins fearwet/SKSE/Plugins
-          cp build/windows/x64/releasedbg/CorpseFarts.dll dist/SKSE/Plugins/
-          cp build/windows/x64/releasedbg/CorpseFarts.pdb dist/SKSE/Plugins/ || true
+          cp build/windows/x64/releasedbg/DeathSoiling.dll dist/SKSE/Plugins/
+          cp build/windows/x64/releasedbg/DeathSoiling.pdb dist/SKSE/Plugins/ || true
           cp build/windows/x64/releasedbg/FearWet.dll fearwet/SKSE/Plugins/
           cp build/windows/x64/releasedbg/FearWet.pdb fearwet/SKSE/Plugins/ || true
           mkdir -p counter/SKSE/Plugins
@@ -61,10 +61,13 @@ jobs:
           mkdir -p loona/SKSE/Plugins
           cp build/windows/x64/releasedbg/LoonaCompanion.dll loona/SKSE/Plugins/
           cp build/windows/x64/releasedbg/LoonaCompanion.pdb loona/SKSE/Plugins/ || true
+          mkdir -p fbr/SKSE/Plugins
+          cp build/windows/x64/releasedbg/FearBodyReactions.dll fbr/SKSE/Plugins/
+          cp build/windows/x64/releasedbg/FearBodyReactions.pdb fbr/SKSE/Plugins/ || true
 
       - uses: actions/upload-artifact@v4
         with:
-          name: CorpseFarts-mod
+          name: DeathSoiling-mod
           path: dist/
 
       - uses: actions/upload-artifact@v4
@@ -96,3 +99,8 @@ jobs:
         with:
           name: LoonaCompanion-mod
           path: loona/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FearBodyReactions-mod
+          path: fbr/
