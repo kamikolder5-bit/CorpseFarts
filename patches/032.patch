@@ -1,0 +1,35 @@
+diff -ruN base_now/fbr/main.cpp cf/fbr/main.cpp
+--- base_now/fbr/main.cpp	2026-12-13 17:22:30.488852872 -0500
++++ cf/fbr/main.cpp	2026-12-13 17:22:26.057612638 -0500
+@@ -335,11 +335,11 @@
+ 				if (!r || !r->Is3DLoaded()) return;
+ 				auto* o = static_cast<RE::TESObjectREFR*>(r.get());
+ 				const RE::BSFixedString n(node.c_str());
+-				CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString(texture.c_str()), true));
+-				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0xFFFFFF), true));
+-				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(0), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0), true));
+-				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(1), static_cast<std::int32_t>(-1), 1.0f, true));
+-				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), static_cast<float>(alpha), true));
++				CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(o), static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString(texture.c_str()), true));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(o), static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(7), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0xFFFFFF), true));
++				CallNiOverride("AddNodeOverrideInt", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(o), static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(0), static_cast<std::int32_t>(-1), static_cast<std::int32_t>(0), true));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(o), static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(1), static_cast<std::int32_t>(-1), 1.0f, true));
++				CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(o), static_cast<bool>(female), RE::BSFixedString(n), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), static_cast<float>(alpha), true));
+ 			});
+ 			std::this_thread::sleep_for(300ms);
+ 			SKSE::GetTaskInterface()->AddTask([handle]() {
+@@ -354,11 +354,11 @@
+ 		const std::string node = std::format("Body [Ovl{}]", slot - 1);
+ 		auto*             o = static_cast<RE::TESObjectREFR*>(a);
+ 		if (a->Is3DLoaded()) {
+-			CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString("actors\\character\\overlays\\default.dds"), false));
+-			CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), 0.0f, false));
++			CallNiOverride("AddNodeOverrideString", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(o), static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(9), static_cast<std::int32_t>(0), RE::BSFixedString("actors\\character\\overlays\\default.dds"), false));
++			CallNiOverride("AddNodeOverrideFloat", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(o), static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(8), static_cast<std::int32_t>(-1), 0.0f, false));
+ 		}
+ 		for (std::int32_t key : { 9, 7, 0, 1, 8 }) {
+-			CallNiOverride("RemoveNodeOverride", RE::MakeFunctionArguments(o, static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(key), static_cast<std::int32_t>(key == 9 ? 0 : -1)));
++			CallNiOverride("RemoveNodeOverride", RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(o), static_cast<bool>(female), RE::BSFixedString(node.c_str()), static_cast<std::int32_t>(key), static_cast<std::int32_t>(key == 9 ? 0 : -1)));
+ 		}
+ 	}
+ 
