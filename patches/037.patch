@@ -1,0 +1,163 @@
+diff -ruN base_now/fbr/main.cpp cf/fbr/main.cpp
+--- base_now/fbr/main.cpp	2026-12-15 05:24:19.719932717 -0500
++++ cf/fbr/main.cpp	2026-12-15 05:04:54.507433439 -0500
+@@ -260,10 +260,31 @@
+ 	}
+ 
+ 	// ---------------------------------------------------------------- fart sound
++	// Sounds built straight from a wav file have no distance falloff, so a fart from a
++	// corpse or NPC far away in a loaded cell was heard at full volume. Only play it
++	// when the actor is near the player, and fade it with distance.
++	float FartFalloff(RE::Actor* a)
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!pc || !a) return 0.0f;
++		auto pcCell = pc->GetParentCell();
++		auto aCell = a->GetParentCell();
++		if (!pcCell || !aCell) return 0.0f;
++		if ((pcCell->IsInteriorCell() || aCell->IsInteriorCell()) && pcCell != aCell) return 0.0f;
++		if (pc->GetWorldspace() != a->GetWorldspace()) return 0.0f;
++		const float d = pc->GetPosition().GetDistance(a->GetPosition());
++		constexpr float kFull = 400.0f, kMax = 1800.0f;
++		if (d >= kMax) return 0.0f;
++		if (d <= kFull) return 1.0f;
++		return 1.0f - (d - kFull) / (kMax - kFull);
++	}
++
+ 	void PlayFart(RE::Actor* a)
+ 	{
+ 		auto audio = RE::BSAudioManager::GetSingleton();
+ 		if (!audio || g_sounds <= 0 || !a) return;
++		const float falloff = a->IsPlayerRef() ? 1.0f : FartFalloff(a);
++		if (falloff <= 0.0f) return;
+ 		int n = RandomInt(1, g_sounds);
+ 		if (g_sounds > 1 && n == g_lastSound) n = n % g_sounds + 1;
+ 		g_lastSound = n;
+@@ -274,7 +295,7 @@
+ 		audio->BuildSoundDataFromFile(handle, id, 0x1A, 1);
+ 		if (!handle.IsValid()) return;
+ 		if (auto root = a->Get3D()) handle.SetObjectToFollow(root);
+-		handle.SetVolume(FBR::fartVolume.load() / 100.0f);
++		handle.SetVolume(FBR::fartVolume.load() / 100.0f * falloff);
+ 		handle.Play();
+ 	}
+ 
+diff -ruN base_now/src/main.cpp cf/src/main.cpp
+--- base_now/src/main.cpp	2026-12-15 05:24:19.709101260 -0500
++++ cf/src/main.cpp	2026-12-15 05:24:19.539181354 -0500
+@@ -1,5 +1,7 @@
+ #include "Menu.h"
+ #include "Settings.h"
++#include <mutex>
++#include <unordered_map>
+ 
+ namespace
+ {
+@@ -61,8 +63,33 @@
+ 	// -----------------------------------------------------------------------
+ 	// SONIDO
+ 	// -----------------------------------------------------------------------
++
++	// Sounds built straight from a wav file have no distance falloff, so a fart from a
++	// corpse or NPC far away in a loaded cell was heard at full volume. Only play it
++	// when the actor is near the player, and fade it with distance.
++	float FartFalloff(RE::Actor* a)
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!pc || !a) return 0.0f;
++		auto pcCell = pc->GetParentCell();
++		auto aCell = a->GetParentCell();
++		if (!pcCell || !aCell) return 0.0f;
++		if ((pcCell->IsInteriorCell() || aCell->IsInteriorCell()) && pcCell != aCell) return 0.0f;
++		if (pc->GetWorldspace() != a->GetWorldspace()) return 0.0f;
++		const float d = pc->GetPosition().GetDistance(a->GetPosition());
++		constexpr float kFull = 400.0f, kMax = 1800.0f;
++		if (d >= kMax) return 0.0f;
++		if (d <= kFull) return 1.0f;
++		return 1.0f - (d - kFull) / (kMax - kFull);
++	}
++
+ 	void PlayFart(RE::Actor* a_actor)
+ 	{
++		const float falloff = FartFalloff(a_actor);
++		if (falloff <= 0.0f) {
++			logger::info("Fart: {} is too far away, no sound", a_actor ? a_actor->GetDisplayFullName() : "?");
++			return;
++		}
+ 		if (g_soundCount <= 0) {
+ 			logger::warn("No sounds in {} (fart1.wav, fart2.wav...)", kSoundFolder);
+ 			return;
+@@ -89,7 +116,7 @@
+ 		if (auto root = a_actor->Get3D()) {
+ 			handle.SetObjectToFollow(root);
+ 		}
+-		handle.SetVolume(Settings::volume);
++		handle.SetVolume(Settings::volume * falloff);
+ 		handle.Play();
+ 		logger::info("Fart: {} -> {}", a_actor->GetDisplayFullName(), path);
+ 	}
+@@ -324,6 +351,44 @@
+ 		return false;
+ 	}
+ 
++	// Corpses placed in dungeons (and some world encounters) are killed by the game the
++	// moment their cell loads. That fires a normal death event, so a fart played out of
++	// nowhere. Remember when each actor's 3D attached and ignore deaths right after it.
++	std::mutex g_attachLock;
++	std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> g_attached;
++
++	class AttachSink : public RE::BSTEventSink<RE::TESCellAttachDetachEvent>
++	{
++	public:
++		static AttachSink* GetSingleton()
++		{
++			static AttachSink singleton;
++			return &singleton;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESCellAttachDetachEvent* a_event, RE::BSTEventSource<RE::TESCellAttachDetachEvent>*) override
++		{
++			if (!a_event || !a_event->reference || !a_event->reference->Is(RE::FormType::ActorCharacter)) {
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			std::scoped_lock l(g_attachLock);
++			const auto id = a_event->reference->GetFormID();
++			if (a_event->attached) {
++				g_attached[id] = std::chrono::steady_clock::now();
++			} else {
++				g_attached.erase(id);
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++
++	bool JustLoaded(RE::Actor* a)
++	{
++		std::scoped_lock l(g_attachLock);
++		auto it = g_attached.find(a->GetFormID());
++		return it != g_attached.end() && std::chrono::steady_clock::now() - it->second < std::chrono::seconds(5);
++	}
++
+ 	class DeathSink : public RE::BSTEventSink<RE::TESDeathEvent>
+ 	{
+ 	public:
+@@ -349,6 +414,11 @@
+ 				return RE::BSEventNotifyControl::kContinue;
+ 			}
+ 
++			if (JustLoaded(victim)) {
++				logger::info("{} was already dead when the area loaded: skipped", victim->GetDisplayFullName());
++				return RE::BSEventNotifyControl::kContinue;
++			}
++
+ 			if (HasFBRStain(victim)) {
+ 				logger::info("{} already soiled by Fear Body Reactions: skipped", victim->GetDisplayFullName());
+ 				return RE::BSEventNotifyControl::kContinue;
+@@ -395,6 +465,7 @@
+ 
+ 			if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
+ 				holder->AddEventSink<RE::TESDeathEvent>(DeathSink::GetSingleton());
++				holder->AddEventSink<RE::TESCellAttachDetachEvent>(AttachSink::GetSingleton());
+ 				logger::info("Listening for deaths");
+ 			}
+ 
