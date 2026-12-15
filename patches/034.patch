@@ -1,0 +1,107 @@
+diff -ruN base_now/fbr/Menu.cpp cf/fbr/Menu.cpp
+--- base_now/fbr/Menu.cpp	2026-12-14 21:28:03.758321863 -0500
++++ cf/fbr/Menu.cpp	2026-12-14 21:28:01.961503609 -0500
+@@ -136,7 +136,11 @@
+ 		ImGui::SeparatorText("Random leak");
+ 		ImGui::TextDisabled("Followers and listed NPCs (not Serana, not the player). Each woman rolls on her own timer.");
+ 		TriggerUi(FBR::rnd, false, false, true, true);
+-		if (FBR::rnd.on) Slider("Every (average)##rh", FBR::rndHours, 1, 48, "%d game hours");
++		if (FBR::rnd.on) {
++			Slider("Fart every (average)##rh", FBR::rndHours, 1, 48, "%d game hours");
++			Slider("Soil every (average)##rs", FBR::rndSoilHours, 1, 96, "%d game hours");
++			ImGui::TextDisabled("Farts can still happen while she is stained; a new stain waits until she is clean.");
++		}
+ 		ImGui::SeparatorText("Player hit by shock");
+ 		ImGui::TextDisabled("Only if your character is a woman.");
+ 		TriggerUi(FBR::playerShock, true, true, true, false);
+diff -ruN base_now/fbr/Settings.h cf/fbr/Settings.h
+--- base_now/fbr/Settings.h	2026-12-14 21:28:03.758417257 -0500
++++ cf/fbr/Settings.h	2026-12-14 21:28:01.959749167 -0500
+@@ -33,7 +33,8 @@
+ 	inline Trigger shock{ "Shock", "Shock spells", { true }, { 40 }, { 15 }, { 20 }, { 0 } };
+ 	inline Trigger playerShock{ "PlayerShock", "Player hit by shock (female player only)", { true }, { 25 }, { 0 }, { 10 }, { 0 } };
+ 	inline Trigger rnd{ "Random", "Random leak (followers and listed NPCs)", { false }, { 0 }, { 0 }, { 10 }, { 30 } };
+-	inline std::atomic<int> rndHours{ 8 };  // average game hours between rolls, per woman
++	inline std::atomic<int> rndHours{ 4 };      // fart: average game hours between rolls, per woman
++	inline std::atomic<int> rndSoilHours{ 24 }; // soil: average game hours between rolls, per woman
+ 	inline Trigger* const kTriggers[] = { &fear, &lowHealth, &shock, &playerShock, &rnd };
+ 
+ 	// ---- Soil stain
+diff -ruN base_now/fbr/main.cpp cf/fbr/main.cpp
+--- base_now/fbr/main.cpp	2026-12-14 21:28:03.758526069 -0500
++++ cf/fbr/main.cpp	2026-12-14 21:28:01.961241785 -0500
+@@ -968,7 +968,23 @@
+ 	}
+ 
+ 	// Random leak: each affected woman (not Serana, not the player) rolls on her own timer
+-	std::unordered_map<RE::FormID, float> g_nextRandom;
++	std::unordered_map<RE::FormID, float> g_nextRandom;  // fart timers
++	std::unordered_map<RE::FormID, float> g_nextSoil;    // soil timers
++
++	// true when this woman's timer is due (and schedules the next one)
++	bool Due(std::unordered_map<RE::FormID, float>& m, RE::FormID id, float now, float avg)
++	{
++		std::scoped_lock l(g_lock);
++		auto it = m.find(id);
++		const float next = now + avg * (0.5f + RandomInt(0, 100) / 100.0f);
++		if (it == m.end() || it->second > now + avg * 2.0f) {
++			m[id] = next;
++			return false;
++		}
++		if (now < it->second) return false;
++		it->second = next;
++		return true;
++	}
+ 
+ 	void CheckRandom()
+ 	{
+@@ -976,25 +992,18 @@
+ 		auto lists = RE::ProcessLists::GetSingleton();
+ 		if (!lists) return;
+ 		const float now = Now();
+-		const float avg = static_cast<float>(std::max(1, FBR::rndHours.load()));
++		const float fartAvg = static_cast<float>(std::max(1, FBR::rndHours.load()));
++		const float soilAvg = static_cast<float>(std::max(1, FBR::rndSoilHours.load()));
+ 		for (auto& h : lists->highActorHandles) {
+ 			auto ap = h.get();
+ 			auto a = ap.get();
+-			if (!Eligible(a) || a->IsInCombat() || IsSoiled(a)) continue;
++			if (!Eligible(a) || a->IsInCombat()) continue;
+ 			const RE::FormID id = a->GetFormID();
+-			{
+-				std::scoped_lock l(g_lock);
+-				auto it = g_nextRandom.find(id);
+-				if (it == g_nextRandom.end() || it->second > now + avg * 2.0f) {
+-					g_nextRandom[id] = now + avg * (0.5f + RandomInt(0, 100) / 100.0f);
+-					continue;
+-				}
+-				if (now < it->second) continue;
+-				g_nextRandom[id] = now + avg * (0.5f + RandomInt(0, 100) / 100.0f);
+-			}
+ 			Result r;
+-			r.soil = Roll(FBR::rnd.soil);
+-			r.fart = !r.soil && Roll(FBR::rnd.fart);
++			// soil: its own chance and timer, never while she is still stained
++			if (!IsSoiled(a) && Due(g_nextSoil, id, now, soilAvg) && Roll(FBR::rnd.soil)) r.soil = true;
++			// fart: its own chance and timer, also while stained
++			else if (Due(g_nextRandom, id, now, fartAvg) && Roll(FBR::rnd.fart)) r.fart = true;
+ 			if (!Any(r)) continue;
+ 			r = Apply(a, r, false);
+ 			if (!Any(r)) continue;  // caught by a diaper (already narrated)
+@@ -1237,6 +1246,7 @@
+ 		g_inWaterSince.clear();
+ 		g_lowHealthDone.clear();
+ 		g_nextRandom.clear();
++		g_nextSoil.clear();
+ 		g_waitStart = -1.0f;
+ 	}
+ 
+@@ -1430,7 +1440,7 @@
+ 	};
+ 	const IntS kInts[] = {
+ 		{ "iCooldownSec", &FBR::cooldownSec, 0, 3600 }, { "iLowHealthPct", &FBR::lowHealthPct, 1, 99 }, { "iFartVolume", &FBR::fartVolume, 0, 200 },
+-		{ "iRandomHours", &FBR::rndHours, 1, 240 }, { "iSoilAlpha", &FBR::soilAlpha, 0, 100 }, { "iSoilSlot", &FBR::soilSlot, 1, 32 }, { "iSoilMinHours", &FBR::soilMinHours, 1, 600 },
++		{ "iRandomHours", &FBR::rndHours, 1, 240 }, { "iRandomSoilHours", &FBR::rndSoilHours, 1, 240 }, { "iSoilAlpha", &FBR::soilAlpha, 0, 100 }, { "iSoilSlot", &FBR::soilSlot, 1, 32 }, { "iSoilMinHours", &FBR::soilMinHours, 1, 600 },
+ 		{ "iSoilMaxHours", &FBR::soilMaxHours, 1, 600 }, { "iCleanWaterSec", &FBR::cleanWaterSec, 1, 60 },
+ 		{ "iSLeakHours", &FBR::sLeakHours, 1, 600 }, { "iSPhobiaCdHours", &FBR::sPhobiaCdHours, 0, 300 }, { "iSLowHealthPct", &FBR::sLowHealthPct, 1, 99 },
+ 		{ "iSCooldownSec", &FBR::sCooldownSec, 0, 3600 }, { "iSCleanMinHours", &FBR::sCleanMinHours, 1, 48 }, { "iSCleanMaxHours", &FBR::sCleanMaxHours, 1, 48 },
