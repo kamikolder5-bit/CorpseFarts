@@ -1,0 +1,33 @@
+diff -ruN base_now/fbr/main.cpp cf/fbr/main.cpp
+--- base_now/fbr/main.cpp	2026-12-14 22:31:56.582881499 -0500
++++ cf/fbr/main.cpp	2026-12-14 22:31:50.810726273 -0500
+@@ -12,6 +12,9 @@
+ #include "Settings.h"
+ 
+ namespace logger = SKSE::log;
++
++// asks SkyrimNet for a short action description only (no dialogue); last format arg = name
++#define DESC_ONLY " Respond ONLY with one short action description in third person between asterisks, under 15 words, like *{} puts her hands on her back, shocked but calm*. No spoken words, no dialogue."
+ using namespace std::chrono_literals;
+ 
+ namespace
+@@ -611,7 +614,7 @@
+ 			if ((follower && FBR::netFollowers) || (!follower && FBR::netNpcs)) {
+ 				const std::string c = FBR::netCause ? " from " + cause : "";
+ 				std::string smell = (r.poop || r.soil) ? " There is a foul smell of feces coming from her." : " There is a visible wet patch and the smell of urine.";
+-				Narrate(a, std::format("*{} just {}{}.{} {} reacts out loud to what just happened to her.*", name, What(r), c, r.fart && !r.pee ? "" : smell, name));
++				Narrate(a, std::format("*{} just {}{}.{}*" DESC_ONLY, name, What(r), c, r.fart && !r.pee ? "" : smell, name));
+ 			}
+ 		});
+ 	}
+@@ -1013,8 +1016,8 @@
+ 			const bool follower = IsFollower(a);
+ 			if ((follower && FBR::netFollowers) || (!follower && FBR::netNpcs)) {
+ 				Narrate(a, r.soil ?
+-					std::format("*{} suddenly goes stiff as a wet fart slips out of her and a little shit soils the back of her smallclothes. She looks very uncomfortable, a hand going to her back, her face frozen in shock. One very short reaction or thought only, in character.*", name) :
+-					std::format("*A short fart slips out of {} without warning. She freezes for a moment, embarrassed. One very short reaction or thought only, in character.*", name));
++					std::format("*{} suddenly goes stiff as a wet fart slips out of her and a little shit soils the back of her smallclothes. She looks very uncomfortable, a hand going to her back, her face frozen in shock.*" DESC_ONLY, name, name) :
++					std::format("*A short fart slips out of {} without warning. She freezes for a moment, embarrassed.*" DESC_ONLY, name, name));
+ 			}
+ 		}
+ 	}
