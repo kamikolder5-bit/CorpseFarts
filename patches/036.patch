@@ -1,0 +1,250 @@
+diff -ruN base_now/fbr/Menu.cpp cf/fbr/Menu.cpp
+--- base_now/fbr/Menu.cpp	2026-12-14 23:45:18.846056054 -0500
++++ cf/fbr/Menu.cpp	2026-12-14 23:45:18.768926613 -0500
+@@ -4,6 +4,8 @@
+ #endif
+ #include "SKSEMenuFramework.h"
+ 
++#include <map>
++
+ #include "Settings.h"
+ 
+ namespace logger = SKSE::log;
+@@ -68,6 +70,8 @@
+ 	char g_search[64] = "";
+ 	char g_searchBl[64] = "";
+ 
++	std::map<std::size_t, FBR::ListedNpc> g_editing;  // NPC settings being dragged
++
+ 	void ListUi(int list, const char* empty)
+ 	{
+ 		const auto l = FBR::GetList(list);
+@@ -76,11 +80,48 @@
+ 			ImGui::PushID(list * 10000 + static_cast<int>(i));
+ 			if (ImGui::SmallButton("Remove")) {
+ 				FBR::RemoveFromList(list, i);
++				g_editing.clear();
+ 				ImGui::PopID();
+ 				break;
+ 			}
+ 			ImGui::SameLine();
+-			ImGui::Text("%s  (%s)", l[i].name.c_str(), l[i].file.c_str());
++			if (list != FBR::kListNpcs) {
++				ImGui::Text("%s  (%s)", l[i].name.c_str(), l[i].file.c_str());
++				ImGui::PopID();
++				continue;
++			}
++			const std::string label = std::format("{}  ({}){}###npc", l[i].name, l[i].file, l[i].own ? "  - own settings" : "");
++			if (ImGui::TreeNode(label.c_str())) {
++				auto n = g_editing.contains(i) ? g_editing[i] : l[i];
++				bool changed = false, done = false;
++				if (ImGui::Checkbox("Use her own settings", &n.own)) done = true;
++				if (!n.own) ImGui::TextDisabled("Uses the global values from Triggers.");
++				else {
++					ImGui::TextDisabled("Random leak (works for her even if the global one is off; 0%% = never)");
++					changed |= ImGui::SliderInt("Fart##rf", &n.rFart, 0, 100, "%d%%");
++					done |= ImGui::IsItemDeactivatedAfterEdit();
++					changed |= ImGui::SliderInt("Fart every##rfh", &n.rFartHours, 1, 48, "%d game hours");
++					done |= ImGui::IsItemDeactivatedAfterEdit();
++					changed |= ImGui::SliderInt("Soil##rs", &n.rSoil, 0, 100, "%d%%");
++					done |= ImGui::IsItemDeactivatedAfterEdit();
++					changed |= ImGui::SliderInt("Soil every##rsh", &n.rSoilHours, 1, 96, "%d game hours");
++					done |= ImGui::IsItemDeactivatedAfterEdit();
++					ImGui::TextDisabled("Fear, low health and shock (each trigger must be enabled in Triggers)");
++					changed |= ImGui::SliderInt("Pee##tp", &n.tPee, 0, 100, "%d%%");
++					done |= ImGui::IsItemDeactivatedAfterEdit();
++					changed |= ImGui::SliderInt("Poop (PNO)##tpo", &n.tPoop, 0, 100, "%d%%");
++					done |= ImGui::IsItemDeactivatedAfterEdit();
++					changed |= ImGui::SliderInt("Soil##ts", &n.tSoil, 0, 100, "%d%%");
++					done |= ImGui::IsItemDeactivatedAfterEdit();
++				}
++				// sliders edit a buffer while dragging; saved when released (checkbox saves at once)
++				if (changed) g_editing[i] = n;
++				if (done) {
++					FBR::SetListed(list, i, n);
++					g_editing.erase(i);
++				}
++				ImGui::TreePop();
++			}
+ 			ImGui::PopID();
+ 		}
+ 	}
+diff -ruN base_now/fbr/Settings.h cf/fbr/Settings.h
+--- base_now/fbr/Settings.h	2026-12-14 23:45:18.846224542 -0500
++++ cf/fbr/Settings.h	2026-12-14 23:44:55.342663148 -0500
+@@ -115,6 +115,10 @@
+ 		std::string   file;
+ 		std::uint32_t localId;
+ 		std::string   name;
++		// her own settings (NPC list only); used when own == true
++		bool own = false;
++		int  rFart = 30, rSoil = 10, rFartHours = 4, rSoilHours = 24;  // random leak
++		int  tPee = 40, tPoop = 10, tSoil = 15;                        // fear / low health / shock
+ 	};
+ 	inline constexpr int kListNpcs = 0;       // NPCs affected
+ 	inline constexpr int kListBlacklist = 1;  // followers never affected
+@@ -131,6 +135,7 @@
+ 	std::vector<ListedNpc> GetList(int a_list);
+ 	void                   AddToList(int a_list, const PickEntry& a_npc);
+ 	void                   RemoveFromList(int a_list, std::size_t a_index);
++	void                   SetListed(int a_list, std::size_t a_index, const ListedNpc& a_npc);
+ 	std::vector<PickEntry> SearchNpcs(const std::string& a_filter, std::size_t a_max);
+ 
+ 	struct Status
+diff -ruN base_now/fbr/main.cpp cf/fbr/main.cpp
+--- base_now/fbr/main.cpp	2026-12-14 23:45:18.848449514 -0500
++++ cf/fbr/main.cpp	2026-12-14 23:45:18.768696666 -0500
+@@ -6,6 +6,7 @@
+ //  - Serana: own triggers (leak, phobias, low health, shock), affinity, orders, confessions
+ //  - Cloth diapers ([Predator] ABDL Time.esp): Clean -> Wet -> Messy, block accidents, auto-change
+ //  - SkyrimNet: narration, decorators, actions
++#include <sstream>
+ #include <unordered_map>
+ #include <unordered_set>
+ 
+@@ -93,6 +94,7 @@
+ 	std::mutex                     g_listLock;
+ 	std::vector<FBR::ListedNpc>    g_lists[FBR::kListCount];
+ 	std::unordered_set<RE::FormID> g_ids[FBR::kListCount];
++	std::unordered_map<RE::FormID, FBR::ListedNpc> g_own;  // NPCs with their own settings
+ 	std::vector<FBR::PickEntry>    g_pick;
+ 
+ 	// ---------------------------------------------------------------- helpers
+@@ -167,12 +169,33 @@
+ 		std::scoped_lock l(g_listLock);
+ 		for (int i = 0; i < FBR::kListCount; ++i) {
+ 			g_ids[i].clear();
++			if (i == FBR::kListNpcs) g_own.clear();
+ 			for (auto& n : g_lists[i]) {
+-				if (auto npc = dh ? dh->LookupForm<RE::TESNPC>(n.localId, n.file) : nullptr) g_ids[i].insert(npc->GetFormID());
++				if (auto npc = dh ? dh->LookupForm<RE::TESNPC>(n.localId, n.file) : nullptr) {
++					g_ids[i].insert(npc->GetFormID());
++					if (i == FBR::kListNpcs && n.own) g_own[npc->GetFormID()] = n;
++				}
+ 			}
+ 		}
+ 	}
+ 
++	// her own settings if she is on the NPC list with "use her own settings"
++	bool OwnSettings(RE::Actor* a, FBR::ListedNpc& out)
++	{
++		auto base = a ? a->GetActorBase() : nullptr;
++		if (!base) return false;
++		std::scoped_lock lk(g_listLock);
++		for (auto* b : { static_cast<RE::TESNPC*>(base), base->faceNPC }) {
++			if (!b) continue;
++			auto it = g_own.find(b->GetFormID());
++			if (it != g_own.end()) {
++				out = it->second;
++				return true;
++			}
++		}
++		return false;
++	}
++
+ 	// Women only, adults only. The player can only be affected by the player trigger (and only if female).
+ 	bool BaseOk(RE::Actor* a)
+ 	{
+@@ -604,6 +627,12 @@
+ 			auto a = ap.get();
+ 			if (!Eligible(a)) return;
+ 			Result r = RollTrigger(*t);
++			if (FBR::ListedNpc own; t->on && OwnSettings(a, own)) {
++				r = {};
++				r.pee = Roll(own.tPee);
++				r.poop = Roll(own.tPoop);
++				r.soil = !r.poop && Roll(own.tSoil);
++			}
+ 			if (!Any(r) || !CooldownOk(a, FBR::cooldownSec)) return;
+ 			r = Apply(a, r, false);
+ 			if (!Any(r)) return;
+@@ -991,7 +1020,7 @@
+ 
+ 	void CheckRandom()
+ 	{
+-		if (!FBR::enabled || !FBR::rnd.on) return;
++		if (!FBR::enabled) return;
+ 		auto lists = RE::ProcessLists::GetSingleton();
+ 		if (!lists) return;
+ 		const float now = Now();
+@@ -1002,11 +1031,22 @@
+ 			auto a = ap.get();
+ 			if (!Eligible(a) || a->IsInCombat()) continue;
+ 			const RE::FormID id = a->GetFormID();
++			int   soilPct = FBR::rnd.soil, fartPct = FBR::rnd.fart;
++			float sAvg = soilAvg, fAvg = fartAvg;
++			FBR::ListedNpc own;
++			const bool hasOwn = OwnSettings(a, own);
++			if (!hasOwn && !FBR::rnd.on) continue;  // global random leak off, and no settings of her own
++			if (hasOwn) {
++				soilPct = own.rSoil;
++				fartPct = own.rFart;
++				sAvg = static_cast<float>(std::max(1, own.rSoilHours));
++				fAvg = static_cast<float>(std::max(1, own.rFartHours));
++			}
+ 			Result r;
+ 			// soil: its own chance and timer, never while she is still stained
+-			if (!IsSoiled(a) && Due(g_nextSoil, id, now, soilAvg) && Roll(FBR::rnd.soil)) r.soil = true;
++			if (!IsSoiled(a) && Due(g_nextSoil, id, now, sAvg) && Roll(soilPct)) r.soil = true;
+ 			// fart: its own chance and timer, also while stained
+-			else if (Due(g_nextRandom, id, now, fartAvg) && Roll(FBR::rnd.fart)) r.fart = true;
++			else if (Due(g_nextRandom, id, now, fAvg) && Roll(fartPct)) r.fart = true;
+ 			if (!Any(r)) continue;
+ 			r = Apply(a, r, false);
+ 			if (!Any(r)) continue;  // caught by a diaper (already narrated)
+@@ -1494,6 +1534,17 @@
+ 		SaveSettings();
+ 	}
+ 
++	void SetListed(int l, std::size_t i, const ListedNpc& n)
++	{
++		{
++			std::scoped_lock lk(g_listLock);
++			if (i >= g_lists[l].size()) return;
++			g_lists[l][i] = n;
++		}
++		ResolveLists();
++		SaveSettings();
++	}
++
+ 	std::vector<PickEntry> SearchNpcs(const std::string& f, std::size_t max)
+ 	{
+ 		std::vector<PickEntry> out;
+@@ -1631,7 +1682,23 @@
+ 				const auto p1 = val.find('|'), p2 = p1 == std::string::npos ? p1 : val.find('|', p1 + 1);
+ 				if (p1 == std::string::npos) break;
+ 				try {
+-					ListedNpc n{ Trim(val.substr(0, p1)), static_cast<std::uint32_t>(std::stoul(val.substr(p1 + 1, p2 == std::string::npos ? std::string::npos : p2 - p1 - 1), nullptr, 16)), p2 == std::string::npos ? "" : Trim(val.substr(p2 + 1)) };
++					const auto p3 = p2 == std::string::npos ? p2 : val.find('|', p2 + 1);
++					ListedNpc n{ Trim(val.substr(0, p1)), static_cast<std::uint32_t>(std::stoul(val.substr(p1 + 1, p2 == std::string::npos ? std::string::npos : p2 - p1 - 1), nullptr, 16)),
++						p2 == std::string::npos ? "" : Trim(val.substr(p2 + 1, p3 == std::string::npos ? std::string::npos : p3 - p2 - 1)) };
++					if (p3 != std::string::npos) {
++						int v[8] = {};
++						std::stringstream ss(val.substr(p3 + 1));
++						std::string tok;
++						for (int k = 0; k < 8 && std::getline(ss, tok, ','); ++k) v[k] = std::stoi(Trim(tok));
++						n.own = v[0] != 0;
++						n.rFart = std::clamp(v[1], 0, 100);
++						n.rSoil = std::clamp(v[2], 0, 100);
++						n.rFartHours = std::clamp(v[3], 1, 240);
++						n.rSoilHours = std::clamp(v[4], 1, 240);
++						n.tPee = std::clamp(v[5], 0, 100);
++						n.tPoop = std::clamp(v[6], 0, 100);
++						n.tSoil = std::clamp(v[7], 0, 100);
++					}
+ 					std::scoped_lock lk(g_listLock);
+ 					g_lists[l].push_back(std::move(n));
+ 				} catch (...) {
+@@ -1684,7 +1751,11 @@
+ 		f << "\n[Lists]\n";
+ 		std::scoped_lock lk(g_listLock);
+ 		for (int l = 0; l < kListCount; ++l) {
+-			for (auto& n : g_lists[l]) f << kListKeys[l] << " = " << n.file << "|" << std::format("{:X}", n.localId) << "|" << n.name << "\n";
++			for (auto& n : g_lists[l]) {
++				f << kListKeys[l] << " = " << n.file << "|" << std::format("{:X}", n.localId) << "|" << n.name;
++				if (l == kListNpcs) f << "|" << int(n.own) << "," << n.rFart << "," << n.rSoil << "," << n.rFartHours << "," << n.rSoilHours << "," << n.tPee << "," << n.tPoop << "," << n.tSoil;
++				f << "\n";
++			}
+ 		}
+ 	}
+ }
