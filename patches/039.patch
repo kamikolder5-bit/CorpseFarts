@@ -1,0 +1,11 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-15 18:00:20.716044527 -0500
++++ cf/lc/main.cpp	2026-12-15 18:00:20.635826588 -0500
+@@ -27,6 +27,7 @@
+ 
+ 	RE::TESNPC*      g_npc = nullptr;
+ 	RE::Actor*       g_loona = nullptr;
++	void             ApplyGrowthNow();
+ 	RE::SpellItem*   g_callSpell = nullptr;
+ 	RE::BGSPerk*     g_lightFoot = nullptr;
+ 	RE::TESFaction*  g_followerFaction = nullptr;
