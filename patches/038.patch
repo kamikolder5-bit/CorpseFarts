@@ -1,0 +1,289 @@
+diff -ruN base_now/lc/Menu.cpp cf/lc/Menu.cpp
+--- base_now/lc/Menu.cpp	2026-12-15 17:31:24.971144380 -0500
++++ cf/lc/Menu.cpp	2026-12-15 17:31:03.240593360 -0500
+@@ -6,6 +6,8 @@
+ 
+ #include "Settings.h"
+ 
++#include <format>
++
+ namespace logger = SKSE::log;
+ 
+ namespace
+@@ -82,6 +84,63 @@
+ 		}
+ 	}
+ 
++
++	// ---- Combat & Growth
++	void __stdcall RenderCombat()
++	{
++		ImGui::SeparatorText("Combat style");
++		int style = LC::combatStyle.load();
++		bool changed = false;
++		for (int i = 0; i < 4; ++i) {
++			changed |= ImGui::RadioButton(std::format("{}##cs{}", LC::StyleName(i), i).c_str(), &style, i);
++		}
++		if (changed) {
++			LC::combatStyle = style;
++			LC::SaveSettings();
++			LC::ApplyGrowth();
++		}
++		ImGui::TextDisabled("%s", LC::StyleSkills(style));
++		ImGui::TextDisabled("She still fights with whatever weapon you give her.");
++
++		ImGui::SeparatorText("Grow with the player");
++		if (Check(LC::growOn, "Grow with the player level##gr")) {
++			LC::ApplyGrowth();
++		}
++		ImGui::TextDisabled("Off: she keeps the fixed values from her esp.");
++
++		auto grow = [](const char* a_label, std::atomic<int>& a_set, int a_min, int a_max, const char* a_fmt = "%d") {
++			int v = a_set.load();
++			ImGui::SliderInt(a_label, &v, a_min, a_max, a_fmt);
++			a_set = v;
++			if (ImGui::IsItemDeactivatedAfterEdit()) {
++				LC::SaveSettings();
++				LC::ApplyGrowth();
++			}
++		};
++		ImGui::Text("Health");
++		grow("Start##hb", LC::hpBase, 10, 1000);
++		grow("Per level##hp", LC::hpPerLvl, 0, 50, "+%d");
++		grow("Max##hm", LC::hpMax, 100, 3000);
++		ImGui::Text("Stamina");
++		grow("Start##sb", LC::spBase, 10, 1000);
++		grow("Per level##sp", LC::spPerLvl, 0, 50, "+%d");
++		grow("Max##sm", LC::spMax, 100, 3000);
++		ImGui::Text("Magicka (doesn't grow)");
++		grow("Value##mb", LC::mpBase, 0, 1000);
++		ImGui::Text("Skills");
++		grow("Main skills start##ms", LC::mainBase, 1, 100);
++		grow("Main skills per level (x0.1)##mp", LC::mainPerLvlX10, 0, 30, "+%d");
++		grow("Secondary skills start##ss", LC::secBase, 1, 100);
++		grow("Secondary skills per level (x0.1)##sp2", LC::secPerLvlX10, 0, 30, "+%d");
++		grow("Other skills##os", LC::otherBase, 1, 100);
++		grow("Skill max##sx", LC::skillMax, 10, 100);
++
++		const auto g = LC::GetGrowth();
++		ImGui::SeparatorText("Right now");
++		ImGui::Text("Your level %d: Health %d, Stamina %d, Magicka %d", g.level, g.health, g.stamina, g.magicka);
++		ImGui::Text("Main skills %d, secondary %d, others %d", g.mainSkill, g.secSkill, g.other);
++	}
++
+ 	// ---- General
+ 	void __stdcall RenderGeneral()
+ 	{
+@@ -225,6 +284,7 @@
+ 		SKSEMenuFramework::SetSection("Loona");
+ 		SKSEMenuFramework::AddSectionItem("Status", RenderStatus);
+ 		SKSEMenuFramework::AddSectionItem("General", RenderGeneral);
++		SKSEMenuFramework::AddSectionItem("Combat & Growth", RenderCombat);
+ 		SKSEMenuFramework::AddSectionItem("Affinity Rules", RenderRules);
+ 		SKSEMenuFramework::AddSectionItem("Cooldowns & Limits", RenderLimits);
+ 		SKSEMenuFramework::AddSectionItem("Needs (PNO)", RenderNeeds);
+diff -ruN base_now/lc/Settings.h cf/lc/Settings.h
+--- base_now/lc/Settings.h	2026-12-15 17:31:24.971334742 -0500
++++ cf/lc/Settings.h	2026-12-15 17:31:15.142533419 -0500
+@@ -50,6 +50,34 @@
+ 	inline std::atomic<bool> skyrimNetActions{ true };
+ 
+ 	// ---- what the menu shows
++	// combat style and growth with the player level
++	inline std::atomic<int>  combatStyle{ 0 };  // 0 two-handed, 1 one-handed + shield, 2 archer, 3 light one-handed
++	inline std::atomic<bool> growOn{ true };
++	inline std::atomic<int>  hpBase{ 100 };
++	inline std::atomic<int>  hpPerLvl{ 10 };
++	inline std::atomic<int>  hpMax{ 1000 };
++	inline std::atomic<int>  spBase{ 100 };
++	inline std::atomic<int>  spPerLvl{ 5 };
++	inline std::atomic<int>  spMax{ 600 };
++	inline std::atomic<int>  mpBase{ 100 };
++	inline std::atomic<int>  mainBase{ 25 };
++	inline std::atomic<int>  mainPerLvlX10{ 10 };  // tenths: 10 = +1 per level
++	inline std::atomic<int>  secBase{ 25 };
++	inline std::atomic<int>  secPerLvlX10{ 5 };
++	inline std::atomic<int>  otherBase{ 10 };
++	inline std::atomic<int>  skillMax{ 80 };
++
++	struct Growth
++	{
++		int level = 1;
++		int health = 0, stamina = 0, magicka = 0;
++		int mainSkill = 0, secSkill = 0, other = 0;
++	};
++	Growth      GetGrowth();
++	void        ApplyGrowth();
++	const char* StyleName(int a_style);
++	const char* StyleSkills(int a_style);
++
+ 	struct Status
+ 	{
+ 		bool  loonaFound = false;
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-15 17:31:24.973655369 -0500
++++ cf/lc/main.cpp	2026-12-15 17:31:15.142374509 -0500
+@@ -1,6 +1,8 @@
+ // Loona Companion: Call Loona power, no-traps toggle, affinity (with heart popups), PNO needs and SkyrimNet.
+ // The esp part lives in UBE_Loona_Follower.esp: LoonaCallPower 0x80C, LoonaClaws 0x80D, LoonaClawsPerk 0x80F.
++#include <algorithm>
+ #include <unordered_map>
++#include <vector>
+ 
+ #include "Settings.h"
+ 
+@@ -550,6 +552,7 @@
+ 		RE::BSEventNotifyControl ProcessEvent(const RE::LevelIncrease::Event*, RE::BSTEventSource<RE::LevelIncrease::Event>*) override
+ 		{
+ 			SKSE::GetTaskInterface()->AddTask([]() {
++				ApplyGrowthNow();
+ 				auto a = Loona();
+ 				if (a && IsFollower(a)) {
+ 					Change(LC::amtLevel.load(), "You leveled up with her");
+@@ -559,6 +562,65 @@
+ 		}
+ 	};
+ 
++
++	// ---------------------------------------------------------------- combat style and growth
++	// Her stats are manual in the esp, so they never grow by themselves. This sets them from
++	// the player's level every time (base + per level, capped), so reloading never stacks.
++	enum class Rank { kMain, kSecondary, kOther };
++
++	struct StyleDef
++	{
++		RE::FormID                                  combatStyle;
++		std::vector<RE::ActorValue> main;
++		std::vector<RE::ActorValue> secondary;
++	};
++
++	using AV = RE::ActorValue;
++	const StyleDef kStyleDefs[] = {
++		{ 0x3DECF, { AV::kTwoHanded, AV::kHeavyArmor }, { AV::kOneHanded, AV::kArchery, AV::kLightArmor, AV::kBlock } },  // csHumanBoss2H
++		{ 0x3DECE, { AV::kOneHanded, AV::kBlock, AV::kHeavyArmor }, { AV::kTwoHanded, AV::kArchery, AV::kLightArmor } },  // csHumanBoss1H
++		{ 0x3BE1D, { AV::kArchery, AV::kLightArmor }, { AV::kOneHanded, AV::kTwoHanded, AV::kHeavyArmor, AV::kBlock } },  // csHumanMissile
++		{ 0xE6C4F, { AV::kOneHanded, AV::kLightArmor }, { AV::kTwoHanded, AV::kArchery, AV::kHeavyArmor, AV::kBlock } },  // csHumanMeleeLvl6
++	};
++	const AV kAllSkills[] = { AV::kOneHanded, AV::kTwoHanded, AV::kArchery, AV::kBlock, AV::kSmithing, AV::kHeavyArmor, AV::kLightArmor, AV::kPickpocket, AV::kLockpicking,
++		AV::kSneak, AV::kAlchemy, AV::kSpeech, AV::kAlteration, AV::kConjuration, AV::kDestruction, AV::kIllusion, AV::kRestoration, AV::kEnchanting };
++
++	std::atomic<bool> g_growDirty{ true };
++
++	void ApplyGrowthNow()
++	{
++		auto a = Loona();
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!a || !pc) {
++			return;
++		}
++		const auto& def = kStyleDefs[std::clamp(LC::combatStyle.load(), 0, 3)];
++		if (auto base = a->GetActorBase()) {
++			if (auto cs = RE::TESForm::LookupByID<RE::TESCombatStyle>(def.combatStyle)) {
++				base->combatStyle = cs;
++			}
++		}
++		g_growDirty = false;
++		if (!LC::growOn) {
++			return;
++		}
++		const auto g = LC::GetGrowth();
++		auto       av = a->AsActorValueOwner();
++		av->SetBaseActorValue(AV::kHealth, static_cast<float>(g.health));
++		av->SetBaseActorValue(AV::kStamina, static_cast<float>(g.stamina));
++		av->SetBaseActorValue(AV::kMagicka, static_cast<float>(g.magicka));
++		for (auto skill : kAllSkills) {
++			int v = g.other;
++			if (std::ranges::find(def.main, skill) != def.main.end()) {
++				v = g.mainSkill;
++			} else if (std::ranges::find(def.secondary, skill) != def.secondary.end()) {
++				v = g.secSkill;
++			}
++			av->SetBaseActorValue(skill, static_cast<float>(v));
++		}
++		logger::info("Growth: level {} -> health {}, stamina {}, main {}, secondary {} ({})", g.level, g.health, g.stamina, g.mainSkill, g.secSkill, LC::StyleName(LC::combatStyle.load()));
++	}
++
+ 	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
+ 	void Tick()
+ 	{
+@@ -567,6 +629,10 @@
+ 		if (!a) {
+ 			return;
+ 		}
++		static int growTick = 0;
++		if (g_growDirty || ++growTick % 15 == 0) {
++			ApplyGrowthNow();
++		}
+ 		const bool now = IsFollower(a);
+ 		bool dismissed = false;
+ 		{
+@@ -856,6 +922,7 @@
+ 		case SKSE::MessagingInterface::kPostLoadGame:
+ 		case SKSE::MessagingInterface::kNewGame:
+ 			g_loona = nullptr;  // looked up again (same ref, just to be safe)
++			g_growDirty = true;
+ 			LC::ApplyCallPower();
+ 			LC::ApplyNoTraps();
+ 			SNRegisterAll();
+@@ -906,11 +973,15 @@
+ 		{ "iComplimentHours", &LC::cdComplimentH, 0, 720 }, { "iFoodHours", &LC::cdFoodH, 0, 720 }, { "iWeaponDays", &LC::cdWeaponDays, 0, 90 },
+ 		{ "iInsultHours", &LC::cdInsultH, 0, 720 }, { "iMockLooksHours", &LC::cdMockLooksH, 0, 720 }, { "iHitMergeSec", &LC::hitMergeSec, 0, 120 },
+ 		{ "iGainCapPerDay", &LC::capGainPerDay, 1, 100 }, { "iLossCapPerDay", &LC::capLossPerDay, 1, 100 },
++		{ "iCombatStyle", &LC::combatStyle, 0, 3 }, { "iHealthBase", &LC::hpBase, 10, 2000 }, { "iHealthPerLevel", &LC::hpPerLvl, 0, 50 }, { "iHealthMax", &LC::hpMax, 10, 5000 },
++		{ "iStaminaBase", &LC::spBase, 10, 2000 }, { "iStaminaPerLevel", &LC::spPerLvl, 0, 50 }, { "iStaminaMax", &LC::spMax, 10, 5000 }, { "iMagicka", &LC::mpBase, 0, 2000 },
++		{ "iMainSkillBase", &LC::mainBase, 1, 100 }, { "iMainSkillPerLevelX10", &LC::mainPerLvlX10, 0, 50 }, { "iSecondarySkillBase", &LC::secBase, 1, 100 },
++		{ "iSecondarySkillPerLevelX10", &LC::secPerLvlX10, 0, 50 }, { "iOtherSkills", &LC::otherBase, 1, 100 }, { "iSkillMax", &LC::skillMax, 1, 100 },
+ 		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 },
+ 	};
+ 	const BoolSetting kBools[] = {
+ 		{ "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
+-		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions },
++		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions }, { "bGrowWithPlayer", &LC::growOn },
+ 	};
+ }
+ 
+@@ -1034,6 +1105,44 @@
+ 
+ 	void TestPopup(int a_kind) { ShowPopup(a_kind); }
+ 
++	Growth GetGrowth()
++	{
++		Growth g;
++		auto   pc = RE::PlayerCharacter::GetSingleton();
++		g.level = pc ? std::max<int>(1, pc->GetLevel()) : 1;
++		const int lv = g.level - 1;
++		const int cap = LC::skillMax.load();
++		g.health = std::min(LC::hpBase.load() + LC::hpPerLvl.load() * lv, std::max(LC::hpMax.load(), LC::hpBase.load()));
++		g.stamina = std::min(LC::spBase.load() + LC::spPerLvl.load() * lv, std::max(LC::spMax.load(), LC::spBase.load()));
++		g.magicka = LC::mpBase.load();
++		g.mainSkill = std::min(LC::mainBase.load() + LC::mainPerLvlX10.load() * lv / 10, std::max(cap, LC::mainBase.load()));
++		g.secSkill = std::min(LC::secBase.load() + LC::secPerLvlX10.load() * lv / 10, std::max(cap, LC::secBase.load()));
++		g.other = LC::otherBase.load();
++		return g;
++	}
++
++	void ApplyGrowth()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() { ApplyGrowthNow(); });
++	}
++
++	const char* StyleName(int a_style)
++	{
++		static const char* kNames[] = { "Two-Handed (heavy armor)", "One-Handed and Shield", "Archer", "Light One-Handed" };
++		return kNames[std::clamp(a_style, 0, 3)];
++	}
++
++	const char* StyleSkills(int a_style)
++	{
++		static const char* kText[] = {
++			"Main: Two-Handed, Heavy Armor. Secondary: One-Handed, Archery, Light Armor, Block.",
++			"Main: One-Handed, Block, Heavy Armor. Secondary: Two-Handed, Archery, Light Armor.",
++			"Main: Archery, Light Armor. Secondary: One-Handed, Two-Handed, Heavy Armor, Block. Prefers to fight from range.",
++			"Main: One-Handed, Light Armor. Secondary: Two-Handed, Archery, Heavy Armor, Block.",
++		};
++		return kText[std::clamp(a_style, 0, 3)];
++	}
++
+ 	void LoadSettings()
+ 	{
+ 		std::ifstream f(kIniPath);
