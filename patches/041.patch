@@ -1,0 +1,12 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-18 19:28:33.280453198 -0500
++++ cf/lc/main.cpp	2026-12-18 19:28:33.092258033 -0500
+@@ -659,7 +659,7 @@
+ 			reset = true;
+ 		}
+ 		if (reset && a->Is3DLoaded()) {
+-			a->Update3DModel();
++			a->DoReset3D(true);  // same as QueueNiNodeUpdate: rebuilds her body and skin pieces
+ 			for (int ms : { 100, 400, 1000, 2000 }) {
+ 				std::thread([ms]() {
+ 					std::this_thread::sleep_for(std::chrono::milliseconds(ms));
