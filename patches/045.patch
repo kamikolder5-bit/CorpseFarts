@@ -1,0 +1,26 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-19 01:09:57.947336315 -0500
++++ cf/lc/main.cpp	2026-12-19 01:09:54.014024232 -0500
+@@ -657,11 +657,20 @@
+ 		RE::BSModelDB::DBTraits::ArgsType args{};
+ 		for (auto path : kHumanFaceModels) {
+ 			RE::NiPointer<RE::NiNode> model;
+-			const auto err = RE::BSModelDB::Demand(path, model, args);
++			int                       err = -1;
++			// try the path as written, then with the meshes folder in front
++			for (const std::string full : { std::string(path), "Meshes\\" + std::string(path), "Data\\Meshes\\" + std::string(path) }) {
++				model.reset();
++				err = static_cast<int>(RE::BSModelDB::Demand(full.c_str(), model, args));
++				if (model) {
++					logger::info("Form: loaded {}", full);
++					break;
++				}
++			}
+ 			if (model) {
+ 				g_humanFace.push_back(model);
+ 			} else {
+-				logger::warn("Form: could not load {} (error {})", path, static_cast<int>(err));
++				logger::warn("Form: could not load {} (error {})", path, err);
+ 			}
+ 		}
+ 		logger::info("Form: loaded {} human face models", g_humanFace.size());
