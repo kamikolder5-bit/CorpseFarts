@@ -1,0 +1,32 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-18 20:49:42.719363477 -0500
++++ cf/lc/main.cpp	2026-12-18 20:49:33.143820612 -0500
+@@ -639,10 +639,25 @@
+ 		if (!a || !a->Is3DLoaded()) {
+ 			return;
+ 		}
+-		if (auto face = a->GetFaceNodeSkinned()) {
+-			if (face->GetAppCulled() != g_human.load()) {
+-				face->SetAppCulled(g_human.load());
++		auto face = a->GetFaceNodeSkinned();
++		if (!face) {
++			return;
++		}
++		// In human form hide her hellhound face pieces but keep her own hair (000LoonaHair, 000LoonaHairline).
++		const bool human = g_human.load();
++		for (auto& child : face->GetChildren()) {
++			if (!child) {
++				continue;
+ 			}
++			const std::string_view name = child->name.c_str();
++			const bool keep = !child->AsGeometry() || name.starts_with("000LoonaHair");  // only hide face meshes, never bones
++			const bool cull = human && !keep;
++			if (child->GetAppCulled() != cull) {
++				child->SetAppCulled(cull);
++			}
++		}
++		if (face->GetAppCulled()) {
++			face->SetAppCulled(false);
+ 		}
+ 	}
+ 
