@@ -1,0 +1,122 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-19 00:46:35.081678726 -0500
++++ cf/lc/main.cpp	2026-12-19 00:46:20.456642154 -0500
+@@ -634,6 +634,88 @@
+ 
+ 
+ 	// ---------------------------------------------------------------- human form
++	// Her human face is not an armor piece: the head/eyes meshes are attached inside her own face node
++	// (the same place the game puts her hellhound head), then bound to her skeleton like a real face.
++	constexpr const char* kHumanFaceModels[] = {
++		"Loona\\Human\\Face\\Head.nif",
++		"Loona\\Human\\Face\\EyesInner.nif",
++		"Loona\\Human\\Face\\EyesOuter.nif",
++		"Loona\\Human\\Face\\EyesShadow.nif",
++	};
++	std::vector<RE::NiPointer<RE::NiNode>> g_humanFace;
++	bool                                    g_humanFaceTried = false;
++
++	bool LoadHumanFace()
++	{
++		if (!g_humanFace.empty()) {
++			return true;
++		}
++		if (g_humanFaceTried) {
++			return false;
++		}
++		g_humanFaceTried = true;
++		RE::BSModelDB::DBTraits::ArgsType args{};
++		for (auto path : kHumanFaceModels) {
++			RE::NiPointer<RE::NiNode> model;
++			const auto err = RE::BSModelDB::Demand(path, model, args);
++			if (model) {
++				g_humanFace.push_back(model);
++			} else {
++				logger::warn("Form: could not load {} (error {})", path, static_cast<int>(err));
++			}
++		}
++		logger::info("Form: loaded {} human face models", g_humanFace.size());
++		return !g_humanFace.empty();
++	}
++
++	bool IsHumanPiece(std::string_view a_name) { return a_name.starts_with("LoonaHuman_"); }
++
++	void CollectGeometry(RE::NiAVObject* a_obj, std::vector<RE::NiAVObject*>& a_out)
++	{
++		if (!a_obj) {
++			return;
++		}
++		if (a_obj->AsGeometry()) {
++			a_out.push_back(a_obj);
++			return;
++		}
++		if (auto node = a_obj->AsNode()) {
++			for (auto& child : node->GetChildren()) {
++				CollectGeometry(child.get(), a_out);
++			}
++		}
++	}
++
++	void AttachHumanFace(RE::Actor* a_actor, RE::BSFaceGenNiNode* a_face)
++	{
++		for (auto& child : a_face->GetChildren()) {
++			if (child && IsHumanPiece(child->name.c_str())) {
++				return;  // already there
++			}
++		}
++		if (!LoadHumanFace()) {
++			return;
++		}
++		auto root = a_actor->Get3D(false);
++		auto skeleton = root ? root->AsNode() : nullptr;
++		if (!skeleton) {
++			return;
++		}
++		int added = 0;
++		for (auto& model : g_humanFace) {
++			std::vector<RE::NiAVObject*> geoms;
++			CollectGeometry(model.get(), geoms);
++			for (auto geom : geoms) {
++				if (auto clone = geom->Clone()) {
++					a_face->AttachChild(clone, true);
++					++added;
++				}
++			}
++		}
++		a_face->FixSkinInstances(skeleton, true);
++		logger::info("Form: attached {} human face pieces", added);
++	}
++
+ 	void CullFace()
+ 	{
+ 		auto a = Loona();
+@@ -644,15 +726,25 @@
+ 		if (!face) {
+ 			return;
+ 		}
+-		// In human form hide her hellhound face pieces but keep her own hair (000LoonaHair, 000LoonaHairline).
+ 		const bool human = g_human.load();
++		if (human) {
++			AttachHumanFace(a, face);
++		}
++		// Human form: hide her hellhound face meshes, keep her own hair (000LoonaHair*), show the human pieces.
++		// Hellhound form: the reverse. Bones are never touched.
+ 		for (auto& child : face->GetChildren()) {
+-			if (!child) {
++			if (!child || !child->AsGeometry()) {
+ 				continue;
+ 			}
+ 			const std::string_view name = child->name.c_str();
+-			const bool keep = !child->AsGeometry() || name.starts_with("000LoonaHair");  // only hide face meshes, never bones
+-			const bool cull = human && !keep;
++			bool cull;
++			if (IsHumanPiece(name)) {
++				cull = !human;
++			} else if (name.starts_with("000LoonaHair")) {
++				cull = false;
++			} else {
++				cull = human;
++			}
+ 			if (child->GetAppCulled() != cull) {
+ 				child->SetAppCulled(cull);
+ 			}
