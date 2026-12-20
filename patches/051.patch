@@ -1,5 +1,5 @@
 diff -ruN base_now/lc/Menu.cpp cf/lc/Menu.cpp
---- base_now/lc/Menu.cpp	2026-12-20 18:37:32.755739539 -0500
+--- base_now/lc/Menu.cpp	2026-12-20 18:48:20.837265519 -0500
 +++ cf/lc/Menu.cpp	2026-12-20 18:37:27.716669946 -0500
 @@ -108,6 +108,40 @@
  			Slider("Time between changes##fcd", LC::cdFormH, 0, 24, "%d in-game hours");
@@ -43,7 +43,7 @@ diff -ruN base_now/lc/Menu.cpp cf/lc/Menu.cpp
  		int style = LC::combatStyle.load();
  		bool changed = false;
 diff -ruN base_now/lc/Settings.h cf/lc/Settings.h
---- base_now/lc/Settings.h	2026-12-20 18:37:32.755906979 -0500
+--- base_now/lc/Settings.h	2026-12-20 18:48:20.837467691 -0500
 +++ cf/lc/Settings.h	2026-12-20 18:37:27.716260303 -0500
 @@ -1,4 +1,5 @@
  #pragma once
@@ -76,8 +76,8 @@ diff -ruN base_now/lc/Settings.h cf/lc/Settings.h
  	const char* StyleName(int a_style);
  	const char* StyleSkills(int a_style);
 diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
---- base_now/lc/main.cpp	2026-12-20 18:37:32.762953253 -0500
-+++ cf/lc/main.cpp	2026-12-20 18:37:06.326528113 -0500
+--- base_now/lc/main.cpp	2026-12-20 18:48:20.849825093 -0500
++++ cf/lc/main.cpp	2026-12-20 18:48:20.672308352 -0500
 @@ -6,6 +6,7 @@
  #include <thread>
  #include <atomic>
@@ -122,16 +122,19 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	// her base record as the esp defines it (the human form only swaps these in memory)
  	bool               g_origCaptured = false;
  	RE::TESObjectARMO* g_origSkin = nullptr;
-@@ -57,7 +71,7 @@
+@@ -57,7 +71,10 @@
  	bool               g_tngKnown[2] = { false, false };
  	std::string        g_tngAddon[2];
  	void             ApplyGrowthNow();
 -	void             ChangeForm();
 +	void             ChangeForm(bool a_force = false, bool a_auto = false);
++	void             GrimoireFound();
++	void             GrimoireCleared();
++	int              WeaponTier(RE::TESObjectWEAP* w);
  
  	std::atomic<bool> g_human{ false };     // saved: which form is the active one
  	std::atomic<bool> g_swapping{ false };
-@@ -226,6 +240,10 @@
+@@ -226,6 +243,10 @@
  			"Loona only. Use when the player asks Loona to go pee and she agrees: she squats down and pees on purpose.", "Pee");
  		SNRegisterAction("LoonaWetsHerself",
  			"Loona only. Use when the player tells Loona to wet herself right where she stands and she obeys, peeing in her clothes.", "WetSelf");
@@ -142,7 +145,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  		logger::info("SkyrimNet decorator and actions registered");
  	}
  
-@@ -279,7 +297,7 @@
+@@ -279,7 +300,7 @@
  	}
  
  	// Applies a change with the daily caps. Returns what really changed.
@@ -151,7 +154,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	{
  		if (!LC::affinityOn || a_delta == 0 || !g_npc) {
  			return 0;
-@@ -290,7 +308,7 @@
+@@ -290,7 +311,7 @@
  			std::scoped_lock l(g_lock);
  			NewDayCheck();
  			int d = a_delta;
@@ -160,7 +163,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  				d = std::min(d, std::max(0, LC::capGainPerDay.load() - g_gained));
  			} else {
  				d = std::max(d, -std::max(0, LC::capLossPerDay.load() - g_lost));
-@@ -542,6 +560,10 @@
+@@ -542,6 +563,10 @@
  
  		RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* e, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
  		{
@@ -171,7 +174,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  			auto a = Loona();
  			if (!e || !a || e->oldContainer != 0x14 || e->newContainer != a->GetFormID()) {
  				return RE::BSEventNotifyControl::kContinue;
-@@ -560,14 +582,21 @@
+@@ -560,14 +585,21 @@
  					Stamp(g_lastFood);
  					Change(LC::amtFood.load(), "Gift: " + name, "gift_food", "The player gave Loona " + name + ". She likes getting food and booze.");
  				});
@@ -196,7 +199,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  				});
  			}
  			return RE::BSEventNotifyControl::kContinue;
-@@ -593,6 +622,7 @@
+@@ -593,6 +625,7 @@
  
  		RE::BSEventNotifyControl ProcessEvent(const RE::LocationCleared::Event*, RE::BSTEventSource<RE::LocationCleared::Event>*) override
  		{
@@ -204,7 +207,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  			SKSE::GetTaskInterface()->AddTask([]() {
  				auto a = Loona();
  				auto player = RE::PlayerCharacter::GetSingleton();
-@@ -907,31 +937,40 @@
+@@ -907,31 +940,40 @@
  		logger::info("Form: migrated a save from the separate-NPC version");
  	}
  
@@ -252,7 +255,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  			return;
  		}
  		Stamp(g_lastForm);
-@@ -975,6 +1014,205 @@
+@@ -975,6 +1017,205 @@
  		RebuildLoona();
  	}
  
@@ -458,7 +461,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
  	void Tick()
  	{
-@@ -1017,6 +1255,12 @@
+@@ -1017,6 +1258,12 @@
  		if (dismissed) {
  			Change(LC::amtDismiss.load(), "You dismissed her", "dismissed", "The player sent Loona away and stopped traveling with her. She acts like she doesn't care, but it stings.");
  		}
@@ -471,7 +474,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	}
  
  	void StartTimer()
-@@ -1091,6 +1335,27 @@
+@@ -1091,6 +1338,27 @@
  		Stamp(g_lastMock);
  		Change(LC::amtMockLooks.load(), "You called her a dog / mocked her looks");
  	}
@@ -499,7 +502,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::peeMinAffinity.load()); }
  	void DoPee(RE::Actor* a, bool a_fromMenu)
  	{
-@@ -1135,6 +1400,10 @@
+@@ -1135,6 +1403,10 @@
  		vm->RegisterFunction("Pee_Execute", "LoonaCompanion", Pee_Execute);
  		vm->RegisterFunction("WetSelf_IsEligible", "LoonaCompanion", WetSelf_IsEligible);
  		vm->RegisterFunction("WetSelf_Execute", "LoonaCompanion", WetSelf_Execute);
@@ -510,7 +513,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  		return true;
  	}
  
-@@ -1180,6 +1449,10 @@
+@@ -1180,6 +1452,10 @@
  			s->WriteRecordData(static_cast<std::uint8_t>(g_tngKnown[i]));
  			WriteString(s, g_tngAddon[i]);
  		}
@@ -521,7 +524,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	}
  
  	void ResetState()
-@@ -1201,6 +1474,9 @@
+@@ -1201,6 +1477,9 @@
  		g_tngKnown[0] = g_tngKnown[1] = false;
  		g_tngAddon[0].clear();
  		g_tngAddon[1].clear();
@@ -531,7 +534,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	}
  
  	void OnLoad(SKSE::SerializationInterface* s)
-@@ -1254,6 +1530,14 @@
+@@ -1254,6 +1533,14 @@
  					ReadString(s, g_tngAddon[i]);
  				}
  			}
@@ -546,7 +549,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  		}
  	}
  
-@@ -1271,6 +1555,11 @@
+@@ -1271,6 +1558,11 @@
  		g_holdMarker = dh->LookupForm<RE::TESObjectREFR>(kHoldMarker, kLoonaFile);
  		g_formSpell = dh->LookupForm<RE::SpellItem>(kFormSpell, kLoonaFile);
  		g_humanSkin = dh->LookupForm<RE::TESObjectARMO>(kHumanSkin, kLoonaFile);
@@ -558,7 +561,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  		CaptureOriginal();
  		logger::info("Loona: human npc {} human ref {} holding marker {} form power {}", g_humanNpc != nullptr, g_humanRef != nullptr, g_holdMarker != nullptr, g_formSpell != nullptr);
  		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
-@@ -1372,10 +1661,11 @@
+@@ -1372,10 +1664,11 @@
  		{ "iMainSkillBase", &LC::mainBase, 1, 100 }, { "iMainSkillPerLevelX10", &LC::mainPerLvlX10, 0, 50 }, { "iSecondarySkillBase", &LC::secBase, 1, 100 },
  		{ "iSecondarySkillPerLevelX10", &LC::secPerLvlX10, 0, 50 }, { "iOtherSkills", &LC::otherBase, 1, 100 }, { "iSkillMax", &LC::skillMax, 1, 100 },
  		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 }, { "iFormHours", &LC::cdFormH, 0, 48 },
@@ -571,7 +574,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	};
  }
  
-@@ -1453,7 +1743,7 @@
+@@ -1453,7 +1746,7 @@
  				player->RemoveSpell(g_callSpell);
  			}
  			if (g_formSpell) {
@@ -580,7 +583,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  				if (wantForm && !player->HasSpell(g_formSpell)) {
  					player->AddSpell(g_formSpell);
  				} else if (!wantForm && player->HasSpell(g_formSpell)) {
-@@ -1515,6 +1805,38 @@
+@@ -1515,6 +1808,38 @@
  	{
  		SKSE::GetTaskInterface()->AddTask([]() { ChangeForm(); });
  	}
