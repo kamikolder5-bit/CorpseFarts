@@ -1,0 +1,192 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-20 08:48:04.327105518 -0500
++++ cf/lc/main.cpp	2026-12-20 08:48:04.227029853 -0500
+@@ -5,6 +5,8 @@
+ #include <vector>
+ #include <thread>
+ #include <atomic>
++#include <functional>
++#include <string>
+ 
+ #include "Settings.h"
+ 
+@@ -23,7 +25,7 @@
+ 	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
+ 	constexpr RE::FormID kPNOConfigQuest = 0x87C;
+ 	constexpr std::uint32_t kSaveID = 'LOON';
+-	constexpr std::uint32_t kSaveVersion = 4;
++	constexpr std::uint32_t kSaveVersion = 5;
+ 	// human form: a separate NPC that waits disabled in her own holding cell
+ 	constexpr RE::FormID kHumanNPC = 0x817;
+ 	constexpr RE::FormID kHumanRef = 0x823;
+@@ -51,6 +53,9 @@
+ 	RE::Color          g_origTint{};
+ 	// the skin each form was really wearing (TNG swaps in its own copy with the genitals), this session
+ 	RE::TESObjectARMO* g_formSkin[2] = { nullptr, nullptr };
++	// TNG addon chosen for each form (by name; "" = none), saved
++	bool               g_tngKnown[2] = { false, false };
++	std::string        g_tngAddon[2];
+ 	void             ApplyGrowthNow();
+ 	void             ChangeForm();
+ 
+@@ -758,6 +763,108 @@
+ 		logger::info("Form: moved {} kinds of items, {} worn", moved, worn.size());
+ 	}
+ 
++	// ---- The New Gentleman: each form keeps its own genital addon
++	class VMCallback : public RE::BSScript::IStackCallbackFunctor
++	{
++	public:
++		explicit VMCallback(std::function<void(const RE::BSScript::Variable&)> a_fn) :
++			_fn(std::move(a_fn)) {}
++		void operator()(RE::BSScript::Variable a_result) override
++		{
++			if (_fn) {
++				_fn(a_result);
++			}
++		}
++		bool CanSave() const override { return false; }
++		void SetObject(const RE::BSTSmartPointer<RE::BSScript::Object>&) override {}
++
++	private:
++		std::function<void(const RE::BSScript::Variable&)> _fn;
++	};
++
++	bool TngLoaded() { return RE::TESDataHandler::GetSingleton()->LookupModByName("TheNewGentleman.esp") != nullptr; }
++
++	// remembers which addon the form she is in right now wears
++	void TngRemember(RE::Actor* a_actor, int a_form)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a_actor || !TngLoaded()) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb(new VMCallback([a_form](const RE::BSScript::Variable& a_res) {
++			std::string name;
++			if (!a_res.IsNoneObject()) {
++				if (auto armo = a_res.Unpack<RE::TESObjectARMO*>()) {
++					name = armo->GetName();
++				}
++			}
++			std::scoped_lock l(g_lock);
++			g_tngKnown[a_form] = true;
++			g_tngAddon[a_form] = name;
++			logger::info("TNG: {} form wears '{}'", a_form ? "human" : "hellhound", name);
++		}));
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a_actor));
++		vm->DispatchStaticCall("TNG_PapyrusUtil", "GetActorAddon", args, cb);
++	}
++
++	// puts back the addon this form wore last time
++	void TngApply(RE::Actor* a_actor, int a_form)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		std::string want;
++		{
++			std::scoped_lock l(g_lock);
++			if (!g_tngKnown[a_form]) {
++				return;
++			}
++			want = g_tngAddon[a_form];
++		}
++		if (!vm || !a_actor || !TngLoaded()) {
++			return;
++		}
++		auto handle = a_actor->GetHandle();
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb(new VMCallback([handle, want](const RE::BSScript::Variable& a_res) {
++			auto names = a_res.Unpack<std::vector<std::string>>();
++			int  choice = -99;
++			for (std::size_t i = 0; i < names.size(); ++i) {
++				if (!want.empty() && names[i] == want) {
++					choice = static_cast<int>(i) - 2;  // TNG's list: [0] default, [1] none, then the addons
++					break;
++				}
++			}
++			if (want.empty() && names.size() > 1) {
++				choice = -1;  // no addon
++			}
++			if (choice == -99) {
++				std::string all;
++				for (auto& n : names) {
++					all += "'" + n + "' ";
++				}
++				logger::info("TNG: addon '{}' not found among {}", want, all);
++				return;
++			}
++			SKSE::GetTaskInterface()->AddTask([handle, choice]() {
++				auto a = handle.get();
++				auto vm2 = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++				if (!a || !vm2) {
++					return;
++				}
++				RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb2(new VMCallback([handle](const RE::BSScript::Variable&) {
++					SKSE::GetTaskInterface()->AddTask([handle]() {
++						if (auto ac = handle.get(); ac && ac->Is3DLoaded()) {
++							ac->Update3DModel();
++						}
++					});
++				}));
++				auto args2 = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a.get()), static_cast<std::int32_t>(choice));
++				vm2->DispatchStaticCall("TNG_PapyrusUtil", "SetActorAddon", args2, cb2);
++				logger::info("TNG: set addon choice {}", choice);
++			});
++		}));
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a_actor));
++		vm->DispatchStaticCall("TNG_PapyrusUtil", "GetActorAddons", args, cb);
++	}
++
+ 	void CaptureOriginal()
+ 	{
+ 		if (g_origCaptured || !g_npc) {
+@@ -858,6 +965,7 @@
+ 		}
+ 		Stamp(g_lastForm);
+ 		g_swapping = true;
++		TngRemember(a, g_human ? 1 : 0);
+ 		FormFX(a);
+ 		std::thread([]() {
+ 			std::this_thread::sleep_for(1200ms);
+@@ -879,6 +987,7 @@
+ 					SKSE::GetTaskInterface()->AddTask([]() {
+ 						if (auto l = Loona()) {
+ 							FormFX(l);
++							TngApply(l, g_human ? 1 : 0);
+ 						}
+ 						ApplyGrowthNow();
+ 						g_swapping = false;
+@@ -1097,6 +1206,10 @@
+ 		}
+ 		s->WriteRecordData(static_cast<std::uint8_t>(g_human.load()));
+ 		s->WriteRecordData(g_lastForm);
++		for (int i = 0; i < 2; ++i) {
++			s->WriteRecordData(static_cast<std::uint8_t>(g_tngKnown[i]));
++			WriteString(s, g_tngAddon[i]);
++		}
+ 	}
+ 
+ 	void ResetState()
+@@ -1115,6 +1228,9 @@
+ 		g_log.clear();
+ 		g_human = false;
+ 		g_lastForm = -1e9f;
++		g_tngKnown[0] = g_tngKnown[1] = false;
++		g_tngAddon[0].clear();
++		g_tngAddon[1].clear();
+ 	}
+ 
+ 	void OnLoad(SKSE::SerializationInterface* s)
+@@ -1160,6 +1276,14 @@
+ 			if (version >= 4) {
+ 				s->ReadRecordData(g_lastForm);
+ 			}
++			if (version >= 5) {
++				for (int i = 0; i < 2; ++i) {
++					std::uint8_t k = 0;
++					s->ReadRecordData(k);
++					g_tngKnown[i] = k != 0;
++					ReadString(s, g_tngAddon[i]);
++				}
++			}
+ 		}
+ 	}
+ 
