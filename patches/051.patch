@@ -1,0 +1,621 @@
+diff -ruN base_now/lc/Menu.cpp cf/lc/Menu.cpp
+--- base_now/lc/Menu.cpp	2026-12-20 18:37:32.755739539 -0500
++++ cf/lc/Menu.cpp	2026-12-20 18:37:27.716669946 -0500
+@@ -108,6 +108,40 @@
+ 			Slider("Time between changes##fcd", LC::cdFormH, 0, 24, "%d in-game hours");
+ 		}
+ 
++		ImGui::SeparatorText("Infernal Grimoire");
++		{
++			const int gq = LC::GrimoireState();
++			if (gq == 0) {
++				ImGui::Text("Not started. She tells you about it at affinity %d+.", LC::grimoireMinAff.load());
++			} else if (gq == 10) {
++				ImGui::Text("Searching: %s", LC::GrimoireWhere().c_str());
++			} else if (gq == 20) {
++				ImGui::Text("Found it. Talk to Loona to give it to her.");
++			} else {
++				ImGui::Text("Done: she can take her human disguise.");
++			}
++			if (gq == 0) {
++				if (ImGui::Button("Start the quest now##gqs")) {
++					LC::StartGrimoireNow();
++				}
++				ImGui::SameLine();
++			}
++			if (gq < 100 && ImGui::Button("Skip the grimoire quest##gqk")) {
++				LC::SkipGrimoire();
++			}
++			Slider("Affinity needed##gqa", LC::grimoireMinAff, 0, 100, "%d");
++			Slider("Affinity reward##gqr", LC::grimoireReward, 0, 50, "+%d");
++		}
++
++		ImGui::SeparatorText("Form changes on her own");
++		Check(LC::formAuto, "She can change form in conversation (SkyrimNet)##fa");
++		Check(LC::formRandom, "She sometimes changes form at random##fr");
++		if (LC::formRandom) {
++			Slider("Check every##frh", LC::formRandomHours, 1, 72, "%d in-game hours");
++			Slider("Chance each check##frc", LC::formRandomChance, 1, 100, "%d%%");
++		}
++		ImGui::TextDisabled("Only after the grimoire quest. Never in combat, and the time between changes still applies.");
++
+ 		ImGui::SeparatorText("Combat style");
+ 		int style = LC::combatStyle.load();
+ 		bool changed = false;
+diff -ruN base_now/lc/Settings.h cf/lc/Settings.h
+--- base_now/lc/Settings.h	2026-12-20 18:37:32.755906979 -0500
++++ cf/lc/Settings.h	2026-12-20 18:37:27.716260303 -0500
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <string>
+ 
+ // Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
+ #include <deque>
+@@ -70,6 +71,12 @@
+ 	// forms (hellhound <-> human disguise)
+ 	inline std::atomic<bool> formPower{ true };  // give the player the Change Form power once she has joined
+ 	inline std::atomic<int>  cdFormH{ 1 };       // in-game hours between changes
++	inline std::atomic<bool> formAuto{ false };      // SkyrimNet may change her form in conversation
++	inline std::atomic<bool> formRandom{ false };    // she changes on her own now and then
++	inline std::atomic<int>  formRandomHours{ 12 };  // in-game hours between rolls
++	inline std::atomic<int>  formRandomChance{ 25 }; // % per roll
++	inline std::atomic<int>  grimoireMinAff{ 25 };   // affinity needed for the grimoire quest
++	inline std::atomic<int>  grimoireReward{ 15 };   // affinity reward
+ 
+ 	struct Growth
+ 	{
+@@ -82,6 +89,10 @@
+ 	bool        HumanFormReady();
+ 	void        RequestFormChange();
+ 	float       FormHoursLeft();
++	int         GrimoireState();
++	std::string GrimoireWhere();
++	void        SkipGrimoire();
++	void        StartGrimoireNow();
+ 	void        ApplyGrowth();
+ 	const char* StyleName(int a_style);
+ 	const char* StyleSkills(int a_style);
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-20 18:37:32.762953253 -0500
++++ cf/lc/main.cpp	2026-12-20 18:37:06.326528113 -0500
+@@ -6,6 +6,7 @@
+ #include <thread>
+ #include <atomic>
+ #include <functional>
++#include <random>
+ #include <string>
+ 
+ #include "Settings.h"
+@@ -25,13 +26,18 @@
+ 	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
+ 	constexpr RE::FormID kPNOConfigQuest = 0x87C;
+ 	constexpr std::uint32_t kSaveID = 'LOON';
+-	constexpr std::uint32_t kSaveVersion = 5;
++	constexpr std::uint32_t kSaveVersion = 6;
+ 	// human form: a separate NPC that waits disabled in her own holding cell
+ 	constexpr RE::FormID kHumanNPC = 0x817;
+ 	constexpr RE::FormID kHumanRef = 0x823;
+ 	constexpr RE::FormID kHoldMarker = 0x827;
+ 	constexpr RE::FormID kFormSpell = 0x825;
+-	constexpr RE::FormID kHumanSkin = 0x816;  // human body skin made for her race
++	constexpr RE::FormID kHumanSkin = 0x816;
++	// Infernal Grimoire quest
++	constexpr RE::FormID kGrimItem = 0x840;
++	constexpr RE::FormID kGrimMarker = 0x841;
++	constexpr RE::FormID kGrimQuest = 0x842;
++	constexpr RE::FormID kGrimInfo = 0x845;  // human body skin made for her race
+ 	constexpr RE::FormID kFormShader = 0xE7557;  // Skyrim.esm TurnUndeadFlamesFXS (blue flames)
+ 	constexpr RE::FormID kFormSound = 0xFF782;   // Skyrim.esm MAGConjureBoundWeaponAppear
+ 	constexpr RE::FormID kFormLight = 0xFFF48;   // Skyrim.esm MGFirePillarLightBlue
+@@ -45,6 +51,14 @@
+ 	RE::TESObjectREFR* g_holdMarker = nullptr;
+ 	RE::SpellItem*   g_formSpell = nullptr;
+ 	RE::TESObjectARMO* g_humanSkin = nullptr;
++	RE::TESObjectMISC* g_grimItem = nullptr;
++	RE::TESObjectREFR* g_grimMarker = nullptr;
++	RE::TESQuest*      g_grimQuest = nullptr;
++	RE::TESTopicInfo*  g_grimInfo = nullptr;
++	int                g_gq = 0;          // saved: 0 not started, 10 searching, 20 found, 100 done
++	RE::FormID         g_gqLoc = 0;       // saved: the ruin
++	RE::FormID         g_gqChest = 0;     // saved: the container it was put in
++	float              g_lastRoll = -1e9f;  // saved: last random form roll
+ 	// her base record as the esp defines it (the human form only swaps these in memory)
+ 	bool               g_origCaptured = false;
+ 	RE::TESObjectARMO* g_origSkin = nullptr;
+@@ -57,7 +71,7 @@
+ 	bool               g_tngKnown[2] = { false, false };
+ 	std::string        g_tngAddon[2];
+ 	void             ApplyGrowthNow();
+-	void             ChangeForm();
++	void             ChangeForm(bool a_force = false, bool a_auto = false);
+ 
+ 	std::atomic<bool> g_human{ false };     // saved: which form is the active one
+ 	std::atomic<bool> g_swapping{ false };
+@@ -226,6 +240,10 @@
+ 			"Loona only. Use when the player asks Loona to go pee and she agrees: she squats down and pees on purpose.", "Pee");
+ 		SNRegisterAction("LoonaWetsHerself",
+ 			"Loona only. Use when the player tells Loona to wet herself right where she stands and she obeys, peeing in her clothes.", "WetSelf");
++		SNRegisterAction("LoonaRevealsGrimoire",
++			"Loona only. Use when the player asks Loona about her lost powers, her old human disguise or how she could get them back, or when Loona brings it up herself because she trusts the player: she tells them about her Infernal Grimoire.", "Grimoire");
++		SNRegisterAction("LoonaChangesForm",
++			"Loona only. Use when the player asks Loona to take on her human disguise or to go back to her hellhound form, or when Loona decides on her own to switch (to blend in among people, or to be her true self).", "Shift");
+ 		logger::info("SkyrimNet decorator and actions registered");
+ 	}
+ 
+@@ -279,7 +297,7 @@
+ 	}
+ 
+ 	// Applies a change with the daily caps. Returns what really changed.
+-	int Change(int a_delta, const std::string& a_reason, const char* a_snType = nullptr, const std::string& a_snText = {})
++	int Change(int a_delta, const std::string& a_reason, const char* a_snType = nullptr, const std::string& a_snText = {}, bool a_noCap = false)
+ 	{
+ 		if (!LC::affinityOn || a_delta == 0 || !g_npc) {
+ 			return 0;
+@@ -290,7 +308,7 @@
+ 			std::scoped_lock l(g_lock);
+ 			NewDayCheck();
+ 			int d = a_delta;
+-			if (d > 0) {
++			if (d > 0 && !a_noCap) {
+ 				d = std::min(d, std::max(0, LC::capGainPerDay.load() - g_gained));
+ 			} else {
+ 				d = std::max(d, -std::max(0, LC::capLossPerDay.load() - g_lost));
+@@ -542,6 +560,10 @@
+ 
+ 		RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* e, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
+ 		{
++			if (e && e->newContainer == 0x14 && g_grimItem && e->baseObj == g_grimItem->GetFormID()) {
++				SKSE::GetTaskInterface()->AddTask([]() { GrimoireFound(); });
++				return RE::BSEventNotifyControl::kContinue;
++			}
+ 			auto a = Loona();
+ 			if (!e || !a || e->oldContainer != 0x14 || e->newContainer != a->GetFormID()) {
+ 				return RE::BSEventNotifyControl::kContinue;
+@@ -560,14 +582,21 @@
+ 					Stamp(g_lastFood);
+ 					Change(LC::amtFood.load(), "Gift: " + name, "gift_food", "The player gave Loona " + name + ". She likes getting food and booze.");
+ 				});
+-			} else if (auto w = item->As<RE::TESObjectWEAP>(); w && (w->IsTwoHandedSword() || w->IsTwoHandedAxe())) {
+-				SKSE::GetTaskInterface()->AddTask([name]() {
++			} else if (auto w = item->As<RE::TESObjectWEAP>()) {
++				const int tier = WeaponTier(w);
++				SKSE::GetTaskInterface()->AddTask([name, tier]() {
++					if (tier <= 0) {
++						AddLog("Gift (" + name + ") - a basic weapon, she isn't impressed");
++						SNEvent("gift_weapon_basic", "The player gave Loona " + name + ", a plain, cheap weapon. She isn't impressed at all.");
++						return;
++					}
+ 					if (!CooldownDone(g_lastWeapon, static_cast<float>(LC::cdWeaponDays.load()) * 24.0f)) {
+ 						AddLog("Gift (" + name + ") - too soon for another weapon");
+ 						return;
+ 					}
+ 					Stamp(g_lastWeapon);
+-					Change(LC::amtWeapon.load(), "Gift: " + name, "gift_weapon", "The player gave Loona a two-handed weapon, " + name + ". She loves big weapons and is pleased.");
++					static const char* kHow[] = { "", "a decent", "", "a fine, high-quality", "", "a superb, top-quality" };
++					Change(tier, "Gift: " + name, "gift_weapon", "The player gave Loona " + std::string(kHow[tier]) + " weapon, " + name + ". She loves good weapons and is pleased.");
+ 				});
+ 			}
+ 			return RE::BSEventNotifyControl::kContinue;
+@@ -593,6 +622,7 @@
+ 
+ 		RE::BSEventNotifyControl ProcessEvent(const RE::LocationCleared::Event*, RE::BSTEventSource<RE::LocationCleared::Event>*) override
+ 		{
++			SKSE::GetTaskInterface()->AddTask([]() { GrimoireCleared(); });
+ 			SKSE::GetTaskInterface()->AddTask([]() {
+ 				auto a = Loona();
+ 				auto player = RE::PlayerCharacter::GetSingleton();
+@@ -907,31 +937,40 @@
+ 		logger::info("Form: migrated a save from the separate-NPC version");
+ 	}
+ 
+-	void ChangeForm()
++	void ChangeForm(bool a_force, bool a_auto)
+ 	{
+ 		auto a = Loona();
+ 		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto say = [a_auto](const std::string& a_msg) {
++			if (!a_auto) {
++				Notify(a_msg);
++			}
++		};
+ 		if (!a || !pc || !FormsReady()) {
+-			Notify("Loona's human form is missing from her esp.");
++			say("Loona's human form is missing from her esp.");
+ 			return;
+ 		}
+ 		if (g_swapping) {
+ 			return;
+ 		}
++		if (!a_force && g_gq < 100 && !g_human) {
++			say("Loona hasn't recovered her human disguise yet.");
++			return;
++		}
+ 		if (a->IsDead()) {
+-			Notify("Loona can't change right now.");
++			say("Loona can't change right now.");
+ 			return;
+ 		}
+ 		if (pc->IsInCombat() || a->IsInCombat()) {
+-			Notify("Not in the middle of a fight.");
++			say("Not in the middle of a fight.");
+ 			return;
+ 		}
+ 		if (!a->Is3DLoaded() || a->GetPosition().GetDistance(pc->GetPosition()) > 3000.0f) {
+-			Notify("Loona has to be with you to change her form.");
++			say("Loona has to be with you to change her form.");
+ 			return;
+ 		}
+-		if (!CooldownDone(g_lastForm, static_cast<float>(LC::cdFormH.load()))) {
+-			Notify(std::format("Loona needs more time before changing again ({:.1f} h).", HoursLeft(g_lastForm, static_cast<float>(LC::cdFormH.load()))));
++		if (!a_force && !CooldownDone(g_lastForm, static_cast<float>(LC::cdFormH.load()))) {
++			say(std::format("Loona needs more time before changing again ({:.1f} h).", HoursLeft(g_lastForm, static_cast<float>(LC::cdFormH.load()))));
+ 			return;
+ 		}
+ 		Stamp(g_lastForm);
+@@ -975,6 +1014,205 @@
+ 		RebuildLoona();
+ 	}
+ 
++	// ---------------------------------------------------------------- Infernal Grimoire quest
++	void RunConsole(const std::string& a_cmd)
++	{
++		auto factory = RE::IFormFactory::GetConcreteFormFactoryByType<RE::Script>();
++		auto script = factory ? factory->Create() : nullptr;
++		if (!script) {
++			return;
++		}
++		script->SetCommand(a_cmd);
++		script->CompileAndRun(nullptr);
++		delete script;
++	}
++
++	bool GrimoireDone() { return g_gq >= 100; }
++
++	RE::BGSLocation* GrimoireLocation() { return g_gqLoc ? RE::TESForm::LookupByID<RE::BGSLocation>(g_gqLoc) : nullptr; }
++
++	void StartGrimoire()
++	{
++		if (g_gq != 0 || !g_grimItem || !g_grimMarker || !g_grimQuest) {
++			return;
++		}
++		std::vector<std::pair<RE::BGSLocation*, RE::NiPointer<RE::TESObjectREFR>>> picks;
++		for (auto loc : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSLocation>()) {
++			if (!loc || loc->everCleared || loc->IsCleared()) {
++				continue;
++			}
++			if (!loc->HasKeywordString("LocTypeDraugrCrypt") && !loc->HasKeywordString("LocTypeDwarvenAutomatons")) {
++				continue;
++			}
++			auto mk = loc->worldLocMarker.get();
++			if (mk) {
++				picks.emplace_back(loc, mk);
++			}
++		}
++		if (picks.empty()) {
++			AddLog("Grimoire: no uncleared Dwemer or Nordic ruin found");
++			return;
++		}
++		static std::mt19937 rng{ std::random_device{}() };
++		auto& [loc, mk] = picks[std::uniform_int_distribution<std::size_t>(0, picks.size() - 1)(rng)];
++		g_gq = 10;
++		g_gqLoc = loc->GetFormID();
++		g_gqChest = 0;
++		g_grimMarker->MoveTo(mk.get());
++		RunConsole("SetStage LoonaGrimoireQuest 10");
++		RunConsole("SetObjectiveDisplayed LoonaGrimoireQuest 10 1");
++		const std::string where = loc->GetName();
++		AddLog("Grimoire quest started: " + where);
++		Notify("Quest started: Infernal Grimoire");
++		SNEvent("grimoire_quest", "Loona trusted the player enough to tell them about her Infernal Grimoire, the book that held her demonic secrets back in Hell. She can feel it somewhere in Skyrim, deep inside " + where + ". If they find it, she might get her human disguise back.");
++	}
++
++	void GrimoireFound()
++	{
++		if (g_gq != 10) {
++			return;
++		}
++		g_gq = 20;
++		RunConsole("SetObjectiveCompleted LoonaGrimoireQuest 10 1");
++		RunConsole("SetStage LoonaGrimoireQuest 20");
++		RunConsole("SetObjectiveDisplayed LoonaGrimoireQuest 20 1");
++		AddLog("Grimoire found");
++		SNEvent("grimoire_found", "The player found Loona's Infernal Grimoire and is carrying it.");
++	}
++
++	void CompleteGrimoire()
++	{
++		if (g_gq != 20) {
++			return;
++		}
++		g_gq = 100;
++		RunConsole("SetObjectiveCompleted LoonaGrimoireQuest 20 1");
++		RunConsole("SetStage LoonaGrimoireQuest 100");
++		if (auto pc = RE::PlayerCharacter::GetSingleton(); pc && g_grimItem) {
++			const auto counts = pc->GetInventoryCounts();
++			if (auto it = counts.find(g_grimItem); it != counts.end() && it->second > 0) {
++				pc->RemoveItem(g_grimItem, it->second, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
++			}
++		}
++		AddLog("Grimoire returned: human disguise unlocked");
++		Change(LC::grimoireReward.load(), "She got her grimoire back", "grimoire_returned",
++			"The player gave Loona her Infernal Grimoire. Its hellfire flowed back into her and she remembered how to take on her human disguise.", true);
++		LC::ApplyCallPower();
++		if (!g_human) {
++			ChangeForm(true, true);
++		}
++	}
++
++	// the grimoire goes into the boss chest of the ruin when the player gets there
++	void GrimoirePlaceTick()
++	{
++		if (g_gq != 10 || g_gqChest || !g_grimItem) {
++			return;
++		}
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto loc = GrimoireLocation();
++		auto cur = pc ? pc->GetCurrentLocation() : nullptr;
++		if (!loc || !cur || !(cur == loc || cur->IsParent(loc))) {
++			return;
++		}
++		auto cell = pc->GetParentCell();
++		if (!cell || !cell->IsInteriorCell()) {
++			return;
++		}
++		RE::TESObjectREFR* best = nullptr;
++		cell->ForEachReference([&](RE::TESObjectREFR* r) {
++			if (r && !r->IsDisabled() && !r->IsDeleted()) {
++				auto base = r->GetBaseObject();
++				if (base && base->Is(RE::FormType::Container) && r->extraList.HasType<RE::ExtraLocationRefType>()) {
++					best = r;
++					return RE::BSContainer::ForEachResult::kStop;
++				}
++			}
++			return RE::BSContainer::ForEachResult::kContinue;
++		});
++		if (!best) {
++			return;
++		}
++		best->AddObjectToContainer(g_grimItem, nullptr, 1, nullptr);
++		g_gqChest = best->GetFormID();
++		if (g_grimMarker) {
++			g_grimMarker->MoveTo(best);
++		}
++		AddLog("Grimoire placed in this ruin's boss chest");
++		SNEvent("grimoire_near", "Loona suddenly smells sulfur and old hellfire: her Infernal Grimoire is somewhere in this ruin, close.");
++	}
++
++	// the ruin got cleared but the grimoire was never placed (no boss chest): it shows up at the player's feet
++	void GrimoireCleared()
++	{
++		if (g_gq != 10 || g_gqChest || !g_grimItem) {
++			return;
++		}
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto loc = GrimoireLocation();
++		auto cur = pc ? pc->GetCurrentLocation() : nullptr;
++		if (!loc || !cur || !(cur == loc || cur->IsParent(loc))) {
++			return;
++		}
++		if (auto placed = pc->PlaceObjectAtMe(g_grimItem, false)) {
++			g_gqChest = placed->GetFormID();
++			if (g_grimMarker) {
++				g_grimMarker->MoveTo(placed.get());
++			}
++			AddLog("Grimoire dropped near the player (no boss chest)");
++		}
++	}
++
++	void GrimoireDialogueTick()
++	{
++		if (g_gq != 20 || !g_grimInfo) {
++			return;
++		}
++		auto mtm = RE::MenuTopicManager::GetSingleton();
++		if (!mtm) {
++			return;
++		}
++		const bool said = mtm->currentTopicInfo == g_grimInfo || mtm->lastTopicInfo == g_grimInfo ||
++		                  (mtm->lastSelectedDialogue && mtm->lastSelectedDialogue->parentTopicInfo == g_grimInfo);
++		if (said) {
++			CompleteGrimoire();
++		}
++	}
++
++	void RandomFormTick(RE::Actor* a)
++	{
++		if (!LC::formRandom || !GrimoireDone() || g_swapping || !a || !IsFollower(a) || !a->Is3DLoaded()) {
++			return;
++		}
++		const float hours = static_cast<float>(LC::formRandomHours.load());
++		if (Now() - g_lastRoll < hours) {
++			return;
++		}
++		Stamp(g_lastRoll);
++		static std::mt19937 rng{ std::random_device{}() };
++		if (std::uniform_int_distribution<int>(1, 100)(rng) <= LC::formRandomChance.load()) {
++			AddLog("Loona felt like changing her form");
++			ChangeForm(false, true);
++		}
++	}
++
++	int WeaponTier(RE::TESObjectWEAP* w)
++	{
++		static const char* kSuperior[] = { "WeapMaterialEbony", "WeapMaterialDaedric", "DLC1WeapMaterialDragonbone", "DLC2WeaponMaterialStalhrim" };
++		static const char* kAdvanced[] = { "WeapMaterialElven", "WeapMaterialGlass", "DLC2WeaponMaterialNordic" };
++		static const char* kMid[] = { "WeapMaterialOrcish", "WeapMaterialDwarven", "WeapMaterialImperial", "WeapMaterialSilver", "WeapMaterialDraugrHoned", "WeapMaterialFalmerHoned" };
++		for (auto k : kSuperior) {
++			if (w->HasKeywordString(k)) return 5;
++		}
++		for (auto k : kAdvanced) {
++			if (w->HasKeywordString(k)) return 3;
++		}
++		for (auto k : kMid) {
++			if (w->HasKeywordString(k)) return 1;
++		}
++		return 0;
++	}
++
+ 	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
+ 	void Tick()
+ 	{
+@@ -1017,6 +1255,12 @@
+ 		if (dismissed) {
+ 			Change(LC::amtDismiss.load(), "You dismissed her", "dismissed", "The player sent Loona away and stopped traveling with her. She acts like she doesn't care, but it stings.");
+ 		}
++		GrimoirePlaceTick();
++		GrimoireDialogueTick();
++		if (g_gq == 0 && now && (!LC::skyrimNet || !g_skyrimNet) && g_affinity >= static_cast<float>(LC::grimoireMinAff.load())) {
++			StartGrimoire();  // no SkyrimNet to bring it up: she tells you on her own
++		}
++		RandomFormTick(a);
+ 	}
+ 
+ 	void StartTimer()
+@@ -1091,6 +1335,27 @@
+ 		Stamp(g_lastMock);
+ 		Change(LC::amtMockLooks.load(), "You called her a dog / mocked her looks");
+ 	}
++	bool Grimoire_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return IsLoona(a) && g_gq == 0 && IsFollower(Loona()) && g_affinity >= static_cast<float>(LC::grimoireMinAff.load());
++	}
++	void Grimoire_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Grimoire_IsEligible(nullptr, a)) return;
++		SKSE::GetTaskInterface()->AddTask([]() { StartGrimoire(); });
++	}
++	bool Shift_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		auto l = Loona();
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		return IsLoona(a) && LC::formAuto && GrimoireDone() && FormsReady() && !g_swapping && l && !l->IsInCombat() && pc && !pc->IsInCombat() &&
++		       CooldownDone(g_lastForm, static_cast<float>(LC::cdFormH.load()));
++	}
++	void Shift_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Shift_IsEligible(nullptr, a)) return;
++		SKSE::GetTaskInterface()->AddTask([]() { ChangeForm(false, true); });
++	}
+ 	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::peeMinAffinity.load()); }
+ 	void DoPee(RE::Actor* a, bool a_fromMenu)
+ 	{
+@@ -1135,6 +1400,10 @@
+ 		vm->RegisterFunction("Pee_Execute", "LoonaCompanion", Pee_Execute);
+ 		vm->RegisterFunction("WetSelf_IsEligible", "LoonaCompanion", WetSelf_IsEligible);
+ 		vm->RegisterFunction("WetSelf_Execute", "LoonaCompanion", WetSelf_Execute);
++		vm->RegisterFunction("Grimoire_IsEligible", "LoonaCompanion", Grimoire_IsEligible);
++		vm->RegisterFunction("Grimoire_Execute", "LoonaCompanion", Grimoire_Execute);
++		vm->RegisterFunction("Shift_IsEligible", "LoonaCompanion", Shift_IsEligible);
++		vm->RegisterFunction("Shift_Execute", "LoonaCompanion", Shift_Execute);
+ 		return true;
+ 	}
+ 
+@@ -1180,6 +1449,10 @@
+ 			s->WriteRecordData(static_cast<std::uint8_t>(g_tngKnown[i]));
+ 			WriteString(s, g_tngAddon[i]);
+ 		}
++		s->WriteRecordData(static_cast<std::int32_t>(g_gq));
++		s->WriteRecordData(g_gqLoc);
++		s->WriteRecordData(g_gqChest);
++		s->WriteRecordData(g_lastRoll);
+ 	}
+ 
+ 	void ResetState()
+@@ -1201,6 +1474,9 @@
+ 		g_tngKnown[0] = g_tngKnown[1] = false;
+ 		g_tngAddon[0].clear();
+ 		g_tngAddon[1].clear();
++		g_gq = 0;
++		g_gqLoc = g_gqChest = 0;
++		g_lastRoll = -1e9f;
+ 	}
+ 
+ 	void OnLoad(SKSE::SerializationInterface* s)
+@@ -1254,6 +1530,14 @@
+ 					ReadString(s, g_tngAddon[i]);
+ 				}
+ 			}
++			if (version >= 6) {
++				std::int32_t gq = 0;
++				s->ReadRecordData(gq);
++				g_gq = gq;
++				s->ReadRecordData(g_gqLoc);
++				s->ReadRecordData(g_gqChest);
++				s->ReadRecordData(g_lastRoll);
++			}
+ 		}
+ 	}
+ 
+@@ -1271,6 +1555,11 @@
+ 		g_holdMarker = dh->LookupForm<RE::TESObjectREFR>(kHoldMarker, kLoonaFile);
+ 		g_formSpell = dh->LookupForm<RE::SpellItem>(kFormSpell, kLoonaFile);
+ 		g_humanSkin = dh->LookupForm<RE::TESObjectARMO>(kHumanSkin, kLoonaFile);
++		g_grimItem = dh->LookupForm<RE::TESObjectMISC>(kGrimItem, kLoonaFile);
++		g_grimMarker = dh->LookupForm<RE::TESObjectREFR>(kGrimMarker, kLoonaFile);
++		g_grimQuest = dh->LookupForm<RE::TESQuest>(kGrimQuest, kLoonaFile);
++		g_grimInfo = dh->LookupForm<RE::TESTopicInfo>(kGrimInfo, kLoonaFile);
++		logger::info("Grimoire: item {} marker {} quest {} info {}", g_grimItem != nullptr, g_grimMarker != nullptr, g_grimQuest != nullptr, g_grimInfo != nullptr);
+ 		CaptureOriginal();
+ 		logger::info("Loona: human npc {} human ref {} holding marker {} form power {}", g_humanNpc != nullptr, g_humanRef != nullptr, g_holdMarker != nullptr, g_formSpell != nullptr);
+ 		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
+@@ -1372,10 +1661,11 @@
+ 		{ "iMainSkillBase", &LC::mainBase, 1, 100 }, { "iMainSkillPerLevelX10", &LC::mainPerLvlX10, 0, 50 }, { "iSecondarySkillBase", &LC::secBase, 1, 100 },
+ 		{ "iSecondarySkillPerLevelX10", &LC::secPerLvlX10, 0, 50 }, { "iOtherSkills", &LC::otherBase, 1, 100 }, { "iSkillMax", &LC::skillMax, 1, 100 },
+ 		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 }, { "iFormHours", &LC::cdFormH, 0, 48 },
++		{ "iFormRandomHours", &LC::formRandomHours, 1, 168 }, { "iFormRandomChance", &LC::formRandomChance, 1, 100 }, { "iGrimoireAffinity", &LC::grimoireMinAff, -100, 100 }, { "iGrimoireReward", &LC::grimoireReward, 0, 50 },
+ 	};
+ 	const BoolSetting kBools[] = {
+ 		{ "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
+-		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions }, { "bGrowWithPlayer", &LC::growOn }, { "bFormPower", &LC::formPower },
++		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions }, { "bGrowWithPlayer", &LC::growOn }, { "bFormPower", &LC::formPower }, { "bFormAuto", &LC::formAuto }, { "bFormRandom", &LC::formRandom },
+ 	};
+ }
+ 
+@@ -1453,7 +1743,7 @@
+ 				player->RemoveSpell(g_callSpell);
+ 			}
+ 			if (g_formSpell) {
+-				const bool wantForm = formPower.load() && g_powerUnlocked && FormsReady();
++				const bool wantForm = formPower.load() && (GrimoireDone() || g_human) && FormsReady();
+ 				if (wantForm && !player->HasSpell(g_formSpell)) {
+ 					player->AddSpell(g_formSpell);
+ 				} else if (!wantForm && player->HasSpell(g_formSpell)) {
+@@ -1515,6 +1805,38 @@
+ 	{
+ 		SKSE::GetTaskInterface()->AddTask([]() { ChangeForm(); });
+ 	}
++	int GrimoireState()
++	{
++		std::scoped_lock l(g_lock);
++		return g_gq;
++	}
++	std::string GrimoireWhere()
++	{
++		auto loc = GrimoireLocation();
++		return loc ? std::string(loc->GetName()) : std::string();
++	}
++	void SkipGrimoire()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			const int was = g_gq;
++			g_gq = 100;
++			if (was > 0 && was < 100) {
++				RunConsole("SetStage LoonaGrimoireQuest 100");
++			}
++			if (auto pc = RE::PlayerCharacter::GetSingleton(); pc && g_grimItem) {
++				const auto counts = pc->GetInventoryCounts();
++				if (auto it = counts.find(g_grimItem); it != counts.end() && it->second > 0) {
++					pc->RemoveItem(g_grimItem, it->second, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
++				}
++			}
++			AddLog("Grimoire quest skipped: human disguise unlocked");
++			ApplyCallPower();
++		});
++	}
++	void StartGrimoireNow()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() { StartGrimoire(); });
++	}
+ 	float FormHoursLeft()
+ 	{
+ 		std::scoped_lock l(g_lock);
