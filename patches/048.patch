@@ -1,0 +1,72 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-20 08:34:50.176605320 -0500
++++ cf/lc/main.cpp	2026-12-20 08:34:43.753655996 -0500
+@@ -49,6 +49,8 @@
+ 	RE::TESNPC*        g_origFace = nullptr;
+ 	float              g_origWeight = 100.0f;
+ 	RE::Color          g_origTint{};
++	// the skin each form was really wearing (TNG swaps in its own copy with the genitals), this session
++	RE::TESObjectARMO* g_formSkin[2] = { nullptr, nullptr };
+ 	void             ApplyGrowthNow();
+ 	void             ChangeForm();
+ 
+@@ -770,16 +772,30 @@
+ 
+ 	// Swaps her base record between hellhound and human. The game builds the head from the
+ 	// face NPC's FaceGen (face, hair, piercings, physics, lip sync), the body from the skin.
+-	void SetBaseForm(bool a_human)
++	// a_swap: a real change of form (remember the skin she leaves, TNG's copy included);
++	// otherwise (after loading) only fix what is wrong and leave TNG's skin alone.
++	void SetBaseForm(bool a_human, bool a_swap)
+ 	{
+ 		if (!FormsReady()) {
+ 			return;
+ 		}
+ 		CaptureOriginal();
++		auto cur = g_npc->skin;
++		const bool curIsHuman = cur && (cur == g_humanSkin || cur == g_formSkin[1]);
++		if (a_swap && cur) {
++			g_formSkin[a_human ? 0 : 1] = cur;  // the form she is leaving
++		}
+ 		g_npc->faceNPC = a_human ? g_humanNpc : g_origFace;
+-		g_npc->skin = a_human ? g_humanSkin : g_origSkin;
+ 		g_npc->weight = a_human ? g_humanNpc->weight : g_origWeight;
+ 		g_npc->bodyTintColor = a_human ? g_humanNpc->bodyTintColor : g_origTint;
++		if (a_human) {
++			if (a_swap || !curIsHuman) {
++				g_npc->skin = g_formSkin[1] ? g_formSkin[1] : g_humanSkin;
++			}
++		} else if (a_swap || curIsHuman) {
++			g_npc->skin = g_formSkin[0] ? g_formSkin[0] : g_origSkin;
++		}
++		logger::info("Form: base set to {} (skin {:X})", a_human ? "human" : "hellhound", g_npc->skin ? g_npc->skin->GetFormID() : 0);
+ 	}
+ 
+ 	void RebuildLoona()
+@@ -850,7 +866,7 @@
+ 					std::scoped_lock l(g_lock);
+ 					g_human = !g_human.load();
+ 				}
+-				SetBaseForm(g_human);
++				SetBaseForm(g_human, true);
+ 				RebuildLoona();
+ 				g_growDirty = true;
+ 				AddLog(g_human ? "Loona took her human disguise" : "Loona returned to her hellhound form");
+@@ -876,7 +892,7 @@
+ 	void EnsureForms()
+ 	{
+ 		MigrateOldHuman();
+-		SetBaseForm(g_human);
++		SetBaseForm(g_human, false);
+ 		RebuildLoona();
+ 	}
+ 
+@@ -1202,7 +1218,7 @@
+ 			g_hellRef = nullptr;  // looked up again (same refs, just to be safe)
+ 			g_humanRef = nullptr;
+ 			g_growDirty = true;
+-			SetBaseForm(g_human);  // before her 3D loads, if it hasn't yet
++			SetBaseForm(g_human, false);  // before her 3D loads, if it hasn't yet
+ 			std::thread([]() {
+ 				std::this_thread::sleep_for(3s);
+ 				SKSE::GetTaskInterface()->AddTask([]() { EnsureForms(); });
