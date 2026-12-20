@@ -1,0 +1,56 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-20 09:01:27.057826755 -0500
++++ cf/lc/main.cpp	2026-12-20 09:01:26.946798617 -0500
+@@ -784,41 +784,12 @@
+ 
+ 	bool TngLoaded() { return RE::TESDataHandler::GetSingleton()->LookupModByName("TheNewGentleman.esp") != nullptr; }
+ 
+-	// remembers which addon the form she is in right now wears
+-	void TngRemember(RE::Actor* a_actor, int a_form)
+-	{
+-		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+-		if (!vm || !a_actor || !TngLoaded()) {
+-			return;
+-		}
+-		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb(new VMCallback([a_form](const RE::BSScript::Variable& a_res) {
+-			std::string name;
+-			if (!a_res.IsNoneObject()) {
+-				if (auto armo = a_res.Unpack<RE::TESObjectARMO*>()) {
+-					name = armo->GetName();
+-				}
+-			}
+-			std::scoped_lock l(g_lock);
+-			g_tngKnown[a_form] = true;
+-			g_tngAddon[a_form] = name;
+-			logger::info("TNG: {} form wears '{}'", a_form ? "human" : "hellhound", name);
+-		}));
+-		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a_actor));
+-		vm->DispatchStaticCall("TNG_PapyrusUtil", "GetActorAddon", args, cb);
+-	}
+-
+-	// puts back the addon this form wore last time
++	// puts on the addon that belongs to this form
+ 	void TngApply(RE::Actor* a_actor, int a_form)
+ 	{
+ 		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+-		std::string want;
+-		{
+-			std::scoped_lock l(g_lock);
+-			if (!g_tngKnown[a_form]) {
+-				return;
+-			}
+-			want = g_tngAddon[a_form];
+-		}
++		// fixed: human = UBE's own addon, hellhound = her canine one
++		const std::string want = a_form ? "UBE Female Addon" : "Loona Addon";
+ 		if (!vm || !a_actor || !TngLoaded()) {
+ 			return;
+ 		}
+@@ -965,7 +936,6 @@
+ 		}
+ 		Stamp(g_lastForm);
+ 		g_swapping = true;
+-		TngRemember(a, g_human ? 1 : 0);
+ 		FormFX(a);
+ 		std::thread([]() {
+ 			std::this_thread::sleep_for(1200ms);
