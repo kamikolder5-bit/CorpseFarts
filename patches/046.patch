@@ -57,8 +57,8 @@ diff -ruN base_now/lc/Settings.h cf/lc/Settings.h
  	const char* StyleSkills(int a_style);
 diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
 --- base_now/lc/main.cpp	2026-12-20 03:51:38.389581412 -0500
-+++ cf/lc/main.cpp	2026-12-20 03:55:55.370983831 -0500
-@@ -23,21 +23,29 @@
++++ cf/lc/main.cpp	2026-12-20 04:10:37.821256216 -0500
+@@ -23,21 +23,30 @@
  	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
  	constexpr RE::FormID kPNOConfigQuest = 0x87C;
  	constexpr std::uint32_t kSaveID = 'LOON';
@@ -83,6 +83,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
 +	RE::TESObjectREFR* g_holdMarker = nullptr;
 +	RE::SpellItem*   g_formSpell = nullptr;
  	void             ApplyGrowthNow();
++	void             ChangeForm();
  
 -	// human form (test): her skin is swapped for a human one and her hellhound face is hidden
 -	constexpr RE::FormID kHumanSkin = 0x816;
@@ -97,7 +98,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	RE::SpellItem*   g_callSpell = nullptr;
  	RE::BGSPerk*     g_lightFoot = nullptr;
  	RE::TESFaction*  g_followerFaction = nullptr;
-@@ -80,15 +88,48 @@
+@@ -80,15 +89,48 @@
  			return false;
  		}
  		auto base = a->GetActorBase();
@@ -150,7 +151,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	}
  
  	bool IsFollower(RE::Actor* a)
-@@ -467,6 +508,9 @@
+@@ -467,6 +509,9 @@
  			if (e && e->object && e->object->IsPlayerRef() && g_callSpell && e->spell == g_callSpell->GetFormID()) {
  				SKSE::GetTaskInterface()->AddTask([]() { CallLoona(); });
  			}
@@ -160,7 +161,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  			return RE::BSEventNotifyControl::kContinue;
  		}
  
-@@ -606,9 +650,11 @@
+@@ -606,9 +651,11 @@
  			return;
  		}
  		const auto& def = kStyleDefs[std::clamp(LC::combatStyle.load(), 0, 3)];
@@ -175,7 +176,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  			}
  		}
  		g_growDirty = false;
-@@ -633,186 +679,188 @@
+@@ -633,186 +680,188 @@
  	}
  
  
@@ -505,7 +506,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	}
  
  	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
-@@ -823,7 +871,6 @@
+@@ -823,7 +872,6 @@
  		if (!a) {
  			return;
  		}
@@ -513,7 +514,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  		static int growTick = 0;
  		if (g_growDirty || ++growTick % 15 == 0) {
  			ApplyGrowthNow();
-@@ -1016,6 +1063,7 @@
+@@ -1016,6 +1064,7 @@
  			WriteString(s, line);
  		}
  		s->WriteRecordData(static_cast<std::uint8_t>(g_human.load()));
@@ -521,7 +522,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	}
  
  	void ResetState()
-@@ -1033,6 +1081,7 @@
+@@ -1033,6 +1082,7 @@
  		g_waitStart = -1.0f;
  		g_log.clear();
  		g_human = false;
@@ -529,7 +530,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	}
  
  	void OnLoad(SKSE::SerializationInterface* s)
-@@ -1075,6 +1124,9 @@
+@@ -1075,6 +1125,9 @@
  				s->ReadRecordData(hu);
  				g_human = hu != 0;
  			}
@@ -539,7 +540,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  		}
  	}
  
-@@ -1085,11 +1137,13 @@
+@@ -1085,11 +1138,13 @@
  	{
  		auto dh = RE::TESDataHandler::GetSingleton();
  		g_npc = dh->LookupForm<RE::TESNPC>(kLoonaNPC, kLoonaFile);
@@ -557,7 +558,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
  		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
  		g_dialogueFollower = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
-@@ -1097,7 +1151,7 @@
+@@ -1097,7 +1152,7 @@
  		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
  		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
  		logger::info("Loona: npc {} ref {} power {} | Light Foot {} | PNO {} | FearWet {} | SkyrimNet {}",
@@ -566,7 +567,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  
  		if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
  			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
-@@ -1126,8 +1180,13 @@
+@@ -1126,8 +1181,13 @@
  			break;
  		case SKSE::MessagingInterface::kPostLoadGame:
  		case SKSE::MessagingInterface::kNewGame:
@@ -581,7 +582,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  			LC::ApplyCallPower();
  			LC::ApplyNoTraps();
  			SNRegisterAll();
-@@ -1182,11 +1241,11 @@
+@@ -1182,11 +1242,11 @@
  		{ "iStaminaBase", &LC::spBase, 10, 2000 }, { "iStaminaPerLevel", &LC::spPerLvl, 0, 50 }, { "iStaminaMax", &LC::spMax, 10, 5000 }, { "iMagicka", &LC::mpBase, 0, 2000 },
  		{ "iMainSkillBase", &LC::mainBase, 1, 100 }, { "iMainSkillPerLevelX10", &LC::mainPerLvlX10, 0, 50 }, { "iSecondarySkillBase", &LC::secBase, 1, 100 },
  		{ "iSecondarySkillPerLevelX10", &LC::secPerLvlX10, 0, 50 }, { "iOtherSkills", &LC::otherBase, 1, 100 }, { "iSkillMax", &LC::skillMax, 1, 100 },
@@ -595,7 +596,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  	};
  }
  
-@@ -1238,7 +1297,9 @@
+@@ -1238,7 +1298,9 @@
  	void ApplyNoTraps()
  	{
  		SKSE::GetTaskInterface()->AddTask([]() {
@@ -606,7 +607,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  				if (auto a = Loona(); a && a->Is3DLoaded()) {
  					a->ApplyPerksFromBase();
  				}
-@@ -1261,6 +1322,14 @@
+@@ -1261,6 +1323,14 @@
  			} else if (!want && player->HasSpell(g_callSpell)) {
  				player->RemoveSpell(g_callSpell);
  			}
@@ -621,7 +622,7 @@ diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
  		});
  	}
  
-@@ -1311,11 +1380,15 @@
+@@ -1311,11 +1381,15 @@
  	void TestPopup(int a_kind) { ShowPopup(a_kind); }
  
  	bool IsHuman() { return g_human.load(); }
