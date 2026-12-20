@@ -1,0 +1,259 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-20 08:03:29.802708278 -0500
++++ cf/lc/main.cpp	2026-12-20 08:03:18.691032052 -0500
+@@ -29,6 +29,7 @@
+ 	constexpr RE::FormID kHumanRef = 0x823;
+ 	constexpr RE::FormID kHoldMarker = 0x827;
+ 	constexpr RE::FormID kFormSpell = 0x825;
++	constexpr RE::FormID kHumanSkin = 0x816;  // human body skin made for her race
+ 	constexpr RE::FormID kFormShader = 0xE7557;  // Skyrim.esm TurnUndeadFlamesFXS (blue flames)
+ 	constexpr RE::FormID kFormSound = 0xFF782;   // Skyrim.esm MAGConjureBoundWeaponAppear
+ 	constexpr RE::FormID kFormLight = 0xFFF48;   // Skyrim.esm MGFirePillarLightBlue
+@@ -41,6 +42,13 @@
+ 	RE::Actor*       g_humanRef = nullptr;
+ 	RE::TESObjectREFR* g_holdMarker = nullptr;
+ 	RE::SpellItem*   g_formSpell = nullptr;
++	RE::TESObjectARMO* g_humanSkin = nullptr;
++	// her base record as the esp defines it (the human form only swaps these in memory)
++	bool               g_origCaptured = false;
++	RE::TESObjectARMO* g_origSkin = nullptr;
++	RE::TESNPC*        g_origFace = nullptr;
++	float              g_origWeight = 100.0f;
++	RE::Color          g_origTint{};
+ 	void             ApplyGrowthNow();
+ 	void             ChangeForm();
+ 
+@@ -114,24 +122,10 @@
+ 		return g_humanRef;
+ 	}
+ 
+-	bool FormsReady() { return HellRef() && HumanRef() && g_holdMarker; }
++	bool FormsReady() { return HellRef() && g_humanNpc && g_humanSkin; }
+ 
+-	// the form she is in right now (the other one waits disabled in her holding cell)
+-	RE::Actor* Loona()
+-	{
+-		if (g_human && FormsReady()) {
+-			return HumanRef();
+-		}
+-		return HellRef();
+-	}
+-
+-	RE::Actor* OtherForm()
+-	{
+-		if (!FormsReady()) {
+-			return nullptr;
+-		}
+-		return g_human ? HellRef() : HumanRef();
+-	}
++	// one Loona: the human form is the same actor wearing the human NPC's face, skin and weight
++	RE::Actor* Loona() { return HellRef(); }
+ 
+ 	bool IsFollower(RE::Actor* a)
+ 	{
+@@ -762,70 +756,83 @@
+ 		logger::info("Form: moved {} kinds of items, {} worn", moved, worn.size());
+ 	}
+ 
+-	void FinishFormChange()
++	void CaptureOriginal()
++	{
++		if (g_origCaptured || !g_npc) {
++			return;
++		}
++		g_origSkin = g_npc->skin;
++		g_origFace = g_npc->faceNPC;
++		g_origWeight = g_npc->weight;
++		g_origTint = g_npc->bodyTintColor;
++		g_origCaptured = true;
++	}
++
++	// Swaps her base record between hellhound and human. The game builds the head from the
++	// face NPC's FaceGen (face, hair, piercings, physics, lip sync), the body from the skin.
++	void SetBaseForm(bool a_human)
++	{
++		if (!FormsReady()) {
++			return;
++		}
++		CaptureOriginal();
++		g_npc->faceNPC = a_human ? g_humanNpc : g_origFace;
++		g_npc->skin = a_human ? g_humanSkin : g_origSkin;
++		g_npc->weight = a_human ? g_humanNpc->weight : g_origWeight;
++		g_npc->bodyTintColor = a_human ? g_humanNpc->bodyTintColor : g_origTint;
++	}
++
++	void RebuildLoona()
++	{
++		if (auto a = HellRef(); a && a->Is3DLoaded()) {
++			a->DoReset3D(true);
++		}
++	}
++
++	// Saves from the separate-NPC version: if the old human NPC is out in the world, bring the real Loona back.
++	void MigrateOldHuman()
+ 	{
+-		auto from = Loona();
+-		auto to = OtherForm();
+-		if (!from || !to || !g_holdMarker) {
+-			g_swapping = false;
++		auto hell = HellRef();
++		auto old = HumanRef();
++		if (!hell || !old || old->IsDisabled()) {
+ 			return;
+ 		}
+-		const bool wasFollower = IsFollower(from);
+-		to->Enable(false);
+-		to->MoveTo(from);
+-		TransferInventory(from, to);
++		const bool wasFollower = IsFollower(old);
++		hell->Enable(false);
++		hell->MoveTo(old);
++		TransferInventory(old, hell);
+ 		if (wasFollower) {
+-			from->GetActorRuntimeData().boolBits.reset(RE::Actor::BOOL_BITS::kPlayerTeammate);
+-			Recruit(to);  // the follower alias now points at her other form
++			old->GetActorRuntimeData().boolBits.reset(RE::Actor::BOOL_BITS::kPlayerTeammate);
++			Recruit(hell);
+ 		}
+-		from->MoveTo(g_holdMarker);
+-		from->Disable();
+-		{
+-			std::scoped_lock l(g_lock);
+-			g_human = !g_human.load();
+-			g_followerKnown = false;  // not a dismissal
++		if (g_holdMarker) {
++			old->MoveTo(g_holdMarker);
+ 		}
+-		g_growDirty = true;
+-		to->EvaluatePackage();
+-		auto handle = to->GetHandle();
+-		std::thread([handle]() {
+-			std::this_thread::sleep_for(400ms);
+-			SKSE::GetTaskInterface()->AddTask([handle]() {
+-				if (auto p = handle.get()) {
+-					FormFX(p.get());
+-				}
+-				ApplyGrowthNow();
+-				g_swapping = false;
+-			});
+-		}).detach();
+-		AddLog(g_human ? "Loona took her human disguise" : "Loona returned to her hellhound form");
+-		SNEvent(g_human ? "form_human" : "form_hellhound", g_human ?
+-			"Loona wrapped herself in blue hellfire and took on her human disguise: a tall, pale woman with no fur, ears or tail. She is still Loona." :
+-			"Loona burst into blue hellfire and dropped her human disguise, back to her true hellhound self.");
+-		logger::info("Form: now {}", g_human ? "human" : "hellhound");
++		old->Disable();
++		g_human = true;  // she was in her human form
++		logger::info("Form: migrated a save from the separate-NPC version");
+ 	}
+ 
+ 	void ChangeForm()
+ 	{
+-		auto from = Loona();
+-		auto to = OtherForm();
++		auto a = Loona();
+ 		auto pc = RE::PlayerCharacter::GetSingleton();
+-		if (!from || !to || !pc) {
+-			Notify("Loona's other form is missing from her esp.");
++		if (!a || !pc || !FormsReady()) {
++			Notify("Loona's human form is missing from her esp.");
+ 			return;
+ 		}
+ 		if (g_swapping) {
+ 			return;
+ 		}
+-		if (from->IsDead()) {
++		if (a->IsDead()) {
+ 			Notify("Loona can't change right now.");
+ 			return;
+ 		}
+-		if (pc->IsInCombat() || from->IsInCombat()) {
++		if (pc->IsInCombat() || a->IsInCombat()) {
+ 			Notify("Not in the middle of a fight.");
+ 			return;
+ 		}
+-		if (!from->Is3DLoaded() || from->GetPosition().GetDistance(pc->GetPosition()) > 3000.0f) {
++		if (!a->Is3DLoaded() || a->GetPosition().GetDistance(pc->GetPosition()) > 3000.0f) {
+ 			Notify("Loona has to be with you to change her form.");
+ 			return;
+ 		}
+@@ -835,33 +842,42 @@
+ 		}
+ 		Stamp(g_lastForm);
+ 		g_swapping = true;
+-		FormFX(from);
++		FormFX(a);
+ 		std::thread([]() {
+ 			std::this_thread::sleep_for(1200ms);
+-			SKSE::GetTaskInterface()->AddTask([]() { FinishFormChange(); });
++			SKSE::GetTaskInterface()->AddTask([]() {
++				{
++					std::scoped_lock l(g_lock);
++					g_human = !g_human.load();
++				}
++				SetBaseForm(g_human);
++				RebuildLoona();
++				g_growDirty = true;
++				AddLog(g_human ? "Loona took her human disguise" : "Loona returned to her hellhound form");
++				SNEvent(g_human ? "form_human" : "form_hellhound", g_human ?
++					"Loona wrapped herself in blue hellfire and took on her human disguise: a tall, pale woman with silver-white hair and no fur, ears or tail. She is still Loona." :
++					"Loona burst into blue hellfire and dropped her human disguise, back to her true hellhound self.");
++				logger::info("Form: now {}", g_human ? "human" : "hellhound");
++				std::thread([]() {
++					std::this_thread::sleep_for(900ms);
++					SKSE::GetTaskInterface()->AddTask([]() {
++						if (auto l = Loona()) {
++							FormFX(l);
++						}
++						ApplyGrowthNow();
++						g_swapping = false;
++					});
++				}).detach();
++			});
+ 		}).detach();
+ 	}
+ 
+-	// After loading: only the active form may be out in the world.
++	// After loading: put her base record in the form the save says.
+ 	void EnsureForms()
+ 	{
+-		if (!FormsReady() || g_swapping) {
+-			return;
+-		}
+-		auto act = Loona();
+-		auto other = OtherForm();
+-		if (act->IsDisabled()) {
+-			if (!other->IsDisabled()) {
+-				act->MoveTo(other);
+-			}
+-			act->Enable(false);
+-			logger::info("Form: enabled the active form");
+-		}
+-		if (!other->IsDisabled()) {
+-			other->MoveTo(g_holdMarker);
+-			other->Disable();
+-			logger::info("Form: sent the other form back to her holding cell");
+-		}
++		MigrateOldHuman();
++		SetBaseForm(g_human);
++		RebuildLoona();
+ 	}
+ 
+ 	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
+@@ -1144,6 +1160,8 @@
+ 		g_humanRef = dh->LookupForm<RE::Actor>(kHumanRef, kLoonaFile);
+ 		g_holdMarker = dh->LookupForm<RE::TESObjectREFR>(kHoldMarker, kLoonaFile);
+ 		g_formSpell = dh->LookupForm<RE::SpellItem>(kFormSpell, kLoonaFile);
++		g_humanSkin = dh->LookupForm<RE::TESObjectARMO>(kHumanSkin, kLoonaFile);
++		CaptureOriginal();
+ 		logger::info("Loona: human npc {} human ref {} holding marker {} form power {}", g_humanNpc != nullptr, g_humanRef != nullptr, g_holdMarker != nullptr, g_formSpell != nullptr);
+ 		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
+ 		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
+@@ -1184,6 +1202,7 @@
+ 			g_hellRef = nullptr;  // looked up again (same refs, just to be safe)
+ 			g_humanRef = nullptr;
+ 			g_growDirty = true;
++			SetBaseForm(g_human);  // before her 3D loads, if it hasn't yet
+ 			std::thread([]() {
+ 				std::this_thread::sleep_for(3s);
+ 				SKSE::GetTaskInterface()->AddTask([]() { EnsureForms(); });
