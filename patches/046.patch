@@ -1,0 +1,643 @@
+diff -ruN base_now/lc/Menu.cpp cf/lc/Menu.cpp
+--- base_now/lc/Menu.cpp	2026-12-20 03:51:38.382237239 -0500
++++ cf/lc/Menu.cpp	2026-12-20 03:55:55.371545228 -0500
+@@ -88,14 +88,24 @@
+ 	// ---- Combat & Growth
+ 	void __stdcall RenderCombat()
+ 	{
+-		ImGui::SeparatorText("Human form (test)");
++		ImGui::SeparatorText("Forms");
+ 		if (!LC::HumanFormReady()) {
+-			ImGui::TextDisabled("Human form records not found in her esp.");
++			ImGui::TextDisabled("Her human form (NPC, holding cell) was not found in her esp.");
+ 		} else {
+-			ImGui::Text("Current form: %s", LC::IsHuman() ? "Human" : "Hellhound");
+-			if (ImGui::Button(LC::IsHuman() ? "Back to hellhound##hf" : "Transform to human##hf")) {
+-				LC::SetHuman(!LC::IsHuman());
++			ImGui::Text("Current form: %s", LC::IsHuman() ? "Human disguise" : "Hellhound");
++			if (ImGui::Button(LC::IsHuman() ? "Change to hellhound##cf" : "Change to human##cf")) {
++				LC::RequestFormChange();
+ 			}
++			const float left = LC::FormHoursLeft();
++			if (left > 0.0f) {
++				ImGui::SameLine();
++				ImGui::TextDisabled("ready in %.1f h", left);
++			}
++			ImGui::TextDisabled("She must be with you and out of combat. Close the menu to see it.");
++			if (Check(LC::formPower, "Give me the Change Form power##fp")) {
++				LC::ApplyCallPower();
++			}
++			Slider("Time between changes##fcd", LC::cdFormH, 0, 24, "%d in-game hours");
+ 		}
+ 
+ 		ImGui::SeparatorText("Combat style");
+diff -ruN base_now/lc/Settings.h cf/lc/Settings.h
+--- base_now/lc/Settings.h	2026-12-20 03:51:38.382438684 -0500
++++ cf/lc/Settings.h	2026-12-20 03:55:55.371376105 -0500
+@@ -67,6 +67,10 @@
+ 	inline std::atomic<int>  otherBase{ 10 };
+ 	inline std::atomic<int>  skillMax{ 80 };
+ 
++	// forms (hellhound <-> human disguise)
++	inline std::atomic<bool> formPower{ true };  // give the player the Change Form power once she has joined
++	inline std::atomic<int>  cdFormH{ 1 };       // in-game hours between changes
++
+ 	struct Growth
+ 	{
+ 		int level = 1;
+@@ -76,7 +80,8 @@
+ 	Growth      GetGrowth();
+ 	bool        IsHuman();
+ 	bool        HumanFormReady();
+-	void        SetHuman(bool a_human);
++	void        RequestFormChange();
++	float       FormHoursLeft();
+ 	void        ApplyGrowth();
+ 	const char* StyleName(int a_style);
+ 	const char* StyleSkills(int a_style);
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-20 03:51:38.389581412 -0500
++++ cf/lc/main.cpp	2026-12-20 03:55:55.370983831 -0500
+@@ -23,21 +23,29 @@
+ 	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
+ 	constexpr RE::FormID kPNOConfigQuest = 0x87C;
+ 	constexpr std::uint32_t kSaveID = 'LOON';
+-	constexpr std::uint32_t kSaveVersion = 3;
++	constexpr std::uint32_t kSaveVersion = 4;
++	// human form: a separate NPC that waits disabled in her own holding cell
++	constexpr RE::FormID kHumanNPC = 0x817;
++	constexpr RE::FormID kHumanRef = 0x823;
++	constexpr RE::FormID kHoldMarker = 0x827;
++	constexpr RE::FormID kFormSpell = 0x825;
++	constexpr RE::FormID kFormShader = 0xE7557;  // Skyrim.esm TurnUndeadFlamesFXS (blue flames)
++	constexpr RE::FormID kFormSound = 0xFF782;   // Skyrim.esm MAGConjureBoundWeaponAppear
++	constexpr RE::FormID kFormLight = 0xFFF48;   // Skyrim.esm MGFirePillarLightBlue
+ 
+ 	std::recursive_mutex g_lock;
+ 
+ 	RE::TESNPC*      g_npc = nullptr;
+-	RE::Actor*       g_loona = nullptr;
++	RE::TESNPC*      g_humanNpc = nullptr;
++	RE::Actor*       g_hellRef = nullptr;
++	RE::Actor*       g_humanRef = nullptr;
++	RE::TESObjectREFR* g_holdMarker = nullptr;
++	RE::SpellItem*   g_formSpell = nullptr;
+ 	void             ApplyGrowthNow();
+ 
+-	// human form (test): her skin is swapped for a human one and her hellhound face is hidden
+-	constexpr RE::FormID kHumanSkin = 0x816;
+-	RE::TESObjectARMO* g_hellSkin = nullptr;   // her current hellhound skin (refreshed: TNG swaps in its own copy after load)
+-	RE::TESObjectARMO* g_baseSkin = nullptr;   // her skin as the esp defines it
+-	RE::TESObjectARMO* g_humanSkin = nullptr;
+-	std::atomic<bool>  g_human{ false };
+-	void               ApplyForm(bool a_force);
++	std::atomic<bool> g_human{ false };     // saved: which form is the active one
++	std::atomic<bool> g_swapping{ false };
++	float             g_lastForm = -1e9f;   // saved: last form change (anti-spam clock)
+ 	RE::SpellItem*   g_callSpell = nullptr;
+ 	RE::BGSPerk*     g_lightFoot = nullptr;
+ 	RE::TESFaction*  g_followerFaction = nullptr;
+@@ -80,15 +88,48 @@
+ 			return false;
+ 		}
+ 		auto base = a->GetActorBase();
+-		return base == g_npc || (base && base->faceNPC == g_npc) || a == g_loona;
++		if (base && (base == g_npc || base->faceNPC == g_npc)) {
++			return true;
++		}
++		if (g_humanNpc && base && (base == g_humanNpc || base->faceNPC == g_humanNpc)) {
++			return true;
++		}
++		return a == g_hellRef || (g_humanRef && a == g_humanRef);
+ 	}
+ 
++	RE::Actor* HellRef()
++	{
++		if (!g_hellRef && g_npc) {
++			g_hellRef = RE::TESDataHandler::GetSingleton()->LookupForm<RE::Actor>(kLoonaRef, kLoonaFile);
++		}
++		return g_hellRef;
++	}
++
++	RE::Actor* HumanRef()
++	{
++		if (!g_humanRef && g_humanNpc) {
++			g_humanRef = RE::TESDataHandler::GetSingleton()->LookupForm<RE::Actor>(kHumanRef, kLoonaFile);
++		}
++		return g_humanRef;
++	}
++
++	bool FormsReady() { return HellRef() && HumanRef() && g_holdMarker; }
++
++	// the form she is in right now (the other one waits disabled in her holding cell)
+ 	RE::Actor* Loona()
+ 	{
+-		if (!g_loona && g_npc) {
+-			g_loona = RE::TESDataHandler::GetSingleton()->LookupForm<RE::Actor>(kLoonaRef, kLoonaFile);
++		if (g_human && FormsReady()) {
++			return HumanRef();
++		}
++		return HellRef();
++	}
++
++	RE::Actor* OtherForm()
++	{
++		if (!FormsReady()) {
++			return nullptr;
+ 		}
+-		return g_loona;
++		return g_human ? HellRef() : HumanRef();
+ 	}
+ 
+ 	bool IsFollower(RE::Actor* a)
+@@ -467,6 +508,9 @@
+ 			if (e && e->object && e->object->IsPlayerRef() && g_callSpell && e->spell == g_callSpell->GetFormID()) {
+ 				SKSE::GetTaskInterface()->AddTask([]() { CallLoona(); });
+ 			}
++			if (e && e->object && e->object->IsPlayerRef() && g_formSpell && e->spell == g_formSpell->GetFormID()) {
++				SKSE::GetTaskInterface()->AddTask([]() { ChangeForm(); });
++			}
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+ 
+@@ -606,9 +650,11 @@
+ 			return;
+ 		}
+ 		const auto& def = kStyleDefs[std::clamp(LC::combatStyle.load(), 0, 3)];
+-		if (auto base = a->GetActorBase()) {
+-			if (auto cs = RE::TESForm::LookupByID<RE::TESCombatStyle>(def.combatStyle)) {
+-				base->combatStyle = cs;
++		if (auto cs = RE::TESForm::LookupByID<RE::TESCombatStyle>(def.combatStyle)) {
++			for (auto base : { g_npc, g_humanNpc }) {
++				if (base) {
++					base->combatStyle = cs;
++				}
+ 			}
+ 		}
+ 		g_growDirty = false;
+@@ -633,186 +679,188 @@
+ 	}
+ 
+ 
+-	// ---------------------------------------------------------------- human form
+-	// Her human face is not an armor piece: the head/eyes meshes are attached inside her own face node
+-	// (the same place the game puts her hellhound head), then bound to her skeleton like a real face.
+-	constexpr const char* kHumanFaceModels[] = {
+-		"Loona\\Human\\Face\\Head.nif",
+-		"Loona\\Human\\Face\\EyesInner.nif",
+-		"Loona\\Human\\Face\\EyesOuter.nif",
+-		"Loona\\Human\\Face\\EyesShadow.nif",
+-	};
+-	std::vector<RE::NiPointer<RE::NiNode>> g_humanFace;
+-	bool                                    g_humanFaceTried = false;
++	// ---------------------------------------------------------------- forms (hellhound <-> human disguise)
++	void Recruit(RE::Actor* a);
+ 
+-	bool LoadHumanFace()
++	void FormFX(RE::TESObjectREFR* a_ref)
+ 	{
+-		if (!g_humanFace.empty()) {
+-			return true;
++		if (!a_ref) {
++			return;
+ 		}
+-		if (g_humanFaceTried) {
+-			return false;
++		if (auto sh = RE::TESForm::LookupByID<RE::TESEffectShader>(kFormShader)) {
++			a_ref->ApplyEffectShader(sh, 2.5f);
+ 		}
+-		g_humanFaceTried = true;
+-		RE::BSModelDB::DBTraits::ArgsType args{};
+-		for (auto path : kHumanFaceModels) {
+-			RE::NiPointer<RE::NiNode> model;
+-			int                       err = -1;
+-			// try the path as written, then with the meshes folder in front
+-			for (const std::string full : { std::string(path), "Meshes\\" + std::string(path), "Data\\Meshes\\" + std::string(path) }) {
+-				model.reset();
+-				err = static_cast<int>(RE::BSModelDB::Demand(full.c_str(), model, args));
+-				if (model) {
+-					logger::info("Form: loaded {}", full);
+-					break;
++		if (auto snd = RE::TESForm::LookupByID<RE::BGSSoundDescriptorForm>(kFormSound)) {
++			if (auto audio = RE::BSAudioManager::GetSingleton()) {
++				RE::BSSoundHandle h;
++				audio->BuildSoundDataFromDescriptor(h, snd);
++				h.SetPosition(a_ref->GetPosition());
++				if (auto node = a_ref->Get3D()) {
++					h.SetObjectToFollow(node);
+ 				}
++				h.Play();
+ 			}
+-			if (model) {
+-				g_humanFace.push_back(model);
+-			} else {
+-				logger::warn("Form: could not load {} (error {})", path, err);
++		}
++		if (auto light = RE::TESForm::LookupByID<RE::TESObjectLIGH>(kFormLight)) {
++			if (auto placed = a_ref->PlaceObjectAtMe(light, false)) {
++				auto handle = placed->GetHandle();
++				std::thread([handle]() {
++					std::this_thread::sleep_for(3s);
++					SKSE::GetTaskInterface()->AddTask([handle]() {
++						if (auto p = handle.get()) {
++							p->Disable();
++							p->SetDelete(true);
++						}
++					});
++				}).detach();
+ 			}
+ 		}
+-		logger::info("Form: loaded {} human face models", g_humanFace.size());
+-		return !g_humanFace.empty();
+ 	}
+ 
+-	bool IsHumanPiece(std::string_view a_name) { return a_name.starts_with("LoonaHuman_"); }
+-
+-	void CollectGeometry(RE::NiAVObject* a_obj, std::vector<RE::NiAVObject*>& a_out)
++	// Moves everything she carries to her other form and puts the same things on again.
++	void TransferInventory(RE::Actor* a_from, RE::Actor* a_to)
+ 	{
+-		if (!a_obj) {
+-			return;
+-		}
+-		if (a_obj->AsGeometry()) {
+-			a_out.push_back(a_obj);
+-			return;
++		std::vector<RE::TESBoundObject*> worn;
++		int moved = 0;
++		auto inv = a_from->GetInventory();
++		for (auto& [obj, data] : inv) {
++			auto& [count, entry] = data;
++			if (!obj || count <= 0) {
++				continue;
++			}
++			std::vector<RE::ExtraDataList*> lists;
++			if (entry && entry->extraLists) {
++				for (auto xl : *entry->extraLists) {
++					if (xl) {
++						lists.push_back(xl);
++					}
++				}
++			}
++			int left = count;
++			for (auto xl : lists) {
++				if (xl->HasType<RE::ExtraWorn>() || xl->HasType<RE::ExtraWornLeft>()) {
++					worn.push_back(obj);
++				}
++				if (left <= 0) {
++					break;
++				}
++				const int n = std::clamp(xl->GetCount(), 1, left);
++				a_from->RemoveItem(obj, n, RE::ITEM_REMOVE_REASON::kStoreInContainer, xl, a_to);
++				left -= n;
++			}
++			if (left > 0) {
++				a_from->RemoveItem(obj, left, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, a_to);
++			}
++			++moved;
+ 		}
+-		if (auto node = a_obj->AsNode()) {
+-			for (auto& child : node->GetChildren()) {
+-				CollectGeometry(child.get(), a_out);
++		if (auto eq = RE::ActorEquipManager::GetSingleton()) {
++			for (auto obj : worn) {
++				eq->EquipObject(a_to, obj);
+ 			}
+ 		}
++		logger::info("Form: moved {} kinds of items, {} worn", moved, worn.size());
+ 	}
+ 
+-	void AttachHumanFace(RE::Actor* a_actor, RE::BSFaceGenNiNode* a_face)
++	void FinishFormChange()
+ 	{
+-		for (auto& child : a_face->GetChildren()) {
+-			if (child && IsHumanPiece(child->name.c_str())) {
+-				return;  // already there
+-			}
+-		}
+-		if (!LoadHumanFace()) {
++		auto from = Loona();
++		auto to = OtherForm();
++		if (!from || !to || !g_holdMarker) {
++			g_swapping = false;
+ 			return;
+ 		}
+-		auto root = a_actor->Get3D(false);
+-		auto skeleton = root ? root->AsNode() : nullptr;
+-		if (!skeleton) {
+-			return;
++		const bool wasFollower = IsFollower(from);
++		to->Enable(false);
++		to->MoveTo(from);
++		TransferInventory(from, to);
++		if (wasFollower) {
++			from->GetActorRuntimeData().boolBits.reset(RE::Actor::BOOL_BITS::kPlayerTeammate);
++			Recruit(to);  // the follower alias now points at her other form
+ 		}
+-		int added = 0;
+-		for (auto& model : g_humanFace) {
+-			std::vector<RE::NiAVObject*> geoms;
+-			CollectGeometry(model.get(), geoms);
+-			for (auto geom : geoms) {
+-				if (auto clone = geom->Clone()) {
+-					a_face->AttachChild(clone, true);
+-					++added;
+-				}
+-			}
++		from->MoveTo(g_holdMarker);
++		from->Disable();
++		{
++			std::scoped_lock l(g_lock);
++			g_human = !g_human.load();
++			g_followerKnown = false;  // not a dismissal
+ 		}
+-		a_face->FixSkinInstances(skeleton, true);
+-		logger::info("Form: attached {} human face pieces", added);
++		g_growDirty = true;
++		to->EvaluatePackage();
++		auto handle = to->GetHandle();
++		std::thread([handle]() {
++			std::this_thread::sleep_for(400ms);
++			SKSE::GetTaskInterface()->AddTask([handle]() {
++				if (auto p = handle.get()) {
++					FormFX(p.get());
++				}
++				ApplyGrowthNow();
++				g_swapping = false;
++			});
++		}).detach();
++		AddLog(g_human ? "Loona took her human disguise" : "Loona returned to her hellhound form");
++		SNEvent(g_human ? "form_human" : "form_hellhound", g_human ?
++			"Loona wrapped herself in blue hellfire and took on her human disguise: a tall, pale woman with no fur, ears or tail. She is still Loona." :
++			"Loona burst into blue hellfire and dropped her human disguise, back to her true hellhound self.");
++		logger::info("Form: now {}", g_human ? "human" : "hellhound");
+ 	}
+ 
+-	void CullFace()
++	void ChangeForm()
+ 	{
+-		auto a = Loona();
+-		if (!a || !a->Is3DLoaded()) {
++		auto from = Loona();
++		auto to = OtherForm();
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!from || !to || !pc) {
++			Notify("Loona's other form is missing from her esp.");
+ 			return;
+ 		}
+-		auto face = a->GetFaceNodeSkinned();
+-		if (!face) {
++		if (g_swapping) {
+ 			return;
+ 		}
+-		const bool human = g_human.load();
+-		if (human) {
+-			AttachHumanFace(a, face);
++		if (from->IsDead()) {
++			Notify("Loona can't change right now.");
++			return;
+ 		}
+-		// Human form: hide her hellhound face meshes, keep her own hair (000LoonaHair*), show the human pieces.
+-		// Hellhound form: the reverse. Bones are never touched.
+-		for (auto& child : face->GetChildren()) {
+-			if (!child || !child->AsGeometry()) {
+-				continue;
+-			}
+-			const std::string_view name = child->name.c_str();
+-			bool cull;
+-			if (IsHumanPiece(name)) {
+-				cull = !human;
+-			} else if (name.starts_with("000LoonaHair")) {
+-				cull = false;
+-			} else {
+-				cull = human;
+-			}
+-			if (child->GetAppCulled() != cull) {
+-				child->SetAppCulled(cull);
+-			}
++		if (pc->IsInCombat() || from->IsInCombat()) {
++			Notify("Not in the middle of a fight.");
++			return;
+ 		}
+-		if (face->GetAppCulled()) {
+-			face->SetAppCulled(false);
++		if (!from->Is3DLoaded() || from->GetPosition().GetDistance(pc->GetPosition()) > 3000.0f) {
++			Notify("Loona has to be with you to change her form.");
++			return;
++		}
++		if (!CooldownDone(g_lastForm, static_cast<float>(LC::cdFormH.load()))) {
++			Notify(std::format("Loona needs more time before changing again ({:.1f} h).", HoursLeft(g_lastForm, static_cast<float>(LC::cdFormH.load()))));
++			return;
+ 		}
++		Stamp(g_lastForm);
++		g_swapping = true;
++		FormFX(from);
++		std::thread([]() {
++			std::this_thread::sleep_for(1200ms);
++			SKSE::GetTaskInterface()->AddTask([]() { FinishFormChange(); });
++		}).detach();
+ 	}
+ 
+-	void ApplyForm(bool a_force)
++	// After loading: only the active form may be out in the world.
++	void EnsureForms()
+ 	{
+-		auto a = Loona();
+-		if (!a || !g_npc || !g_baseSkin || !g_humanSkin) {
++		if (!FormsReady() || g_swapping) {
+ 			return;
+ 		}
+-		// While she is a hellhound, remember whatever skin she really wears (TNG gives her its own copy with her genitals).
+-		if (g_npc->skin && g_npc->skin != g_humanSkin) {
+-			g_hellSkin = g_npc->skin;
+-		}
+-		if (!g_hellSkin) {
+-			g_hellSkin = g_baseSkin;
+-		}
+-		// Give the human skin any extra pieces that were added to her hellhound skin (TNG genitals).
+-		if (g_hellSkin != g_baseSkin) {
+-			for (auto addon : g_hellSkin->armorAddons) {
+-				if (!addon) {
+-					continue;
+-				}
+-				bool inBase = false, inHuman = false;
+-				for (auto b : g_baseSkin->armorAddons) {
+-					inBase |= b == addon;
+-				}
+-				for (auto h : g_humanSkin->armorAddons) {
+-					inHuman |= h == addon;
+-				}
+-				if (!inBase && !inHuman) {
+-					g_humanSkin->armorAddons.push_back(addon);
+-					g_humanSkin->bipedModelData.bipedObjectSlots.set(addon->bipedModelData.bipedObjectSlots.get());
+-					logger::info("Form: human skin gets extra piece {:08X}", addon->GetFormID());
+-				}
++		auto act = Loona();
++		auto other = OtherForm();
++		if (act->IsDisabled()) {
++			if (!other->IsDisabled()) {
++				act->MoveTo(other);
+ 			}
++			act->Enable(false);
++			logger::info("Form: enabled the active form");
+ 		}
+-		auto want = g_human ? g_humanSkin : g_hellSkin;
+-		bool reset = a_force;
+-		if (g_npc->skin != want) {
+-			g_npc->skin = want;
+-			reset = true;
+-		}
+-		if (reset && a->Is3DLoaded()) {
+-			a->DoReset3D(true);  // same as QueueNiNodeUpdate: rebuilds her body and skin pieces
+-			for (int ms : { 100, 400, 1000, 2000 }) {
+-				std::thread([ms]() {
+-					std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+-					SKSE::GetTaskInterface()->AddTask([]() { CullFace(); });
+-				}).detach();
+-			}
+-			logger::info("Form: {}", g_human ? "human" : "hellhound");
++		if (!other->IsDisabled()) {
++			other->MoveTo(g_holdMarker);
++			other->Disable();
++			logger::info("Form: sent the other form back to her holding cell");
+ 		}
+-		CullFace();
+ 	}
+ 
+ 	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
+@@ -823,7 +871,6 @@
+ 		if (!a) {
+ 			return;
+ 		}
+-		ApplyForm(false);
+ 		static int growTick = 0;
+ 		if (g_growDirty || ++growTick % 15 == 0) {
+ 			ApplyGrowthNow();
+@@ -1016,6 +1063,7 @@
+ 			WriteString(s, line);
+ 		}
+ 		s->WriteRecordData(static_cast<std::uint8_t>(g_human.load()));
++		s->WriteRecordData(g_lastForm);
+ 	}
+ 
+ 	void ResetState()
+@@ -1033,6 +1081,7 @@
+ 		g_waitStart = -1.0f;
+ 		g_log.clear();
+ 		g_human = false;
++		g_lastForm = -1e9f;
+ 	}
+ 
+ 	void OnLoad(SKSE::SerializationInterface* s)
+@@ -1075,6 +1124,9 @@
+ 				s->ReadRecordData(hu);
+ 				g_human = hu != 0;
+ 			}
++			if (version >= 4) {
++				s->ReadRecordData(g_lastForm);
++			}
+ 		}
+ 	}
+ 
+@@ -1085,11 +1137,13 @@
+ 	{
+ 		auto dh = RE::TESDataHandler::GetSingleton();
+ 		g_npc = dh->LookupForm<RE::TESNPC>(kLoonaNPC, kLoonaFile);
+-		g_loona = dh->LookupForm<RE::Actor>(kLoonaRef, kLoonaFile);
++		g_hellRef = dh->LookupForm<RE::Actor>(kLoonaRef, kLoonaFile);
+ 		g_callSpell = dh->LookupForm<RE::SpellItem>(kCallSpell, kLoonaFile);
+-		g_humanSkin = dh->LookupForm<RE::TESObjectARMO>(kHumanSkin, kLoonaFile);
+-		g_baseSkin = g_npc ? g_npc->skin : nullptr;
+-		logger::info("Loona: human skin {} hellhound skin {}", g_humanSkin != nullptr, g_baseSkin != nullptr);
++		g_humanNpc = dh->LookupForm<RE::TESNPC>(kHumanNPC, kLoonaFile);
++		g_humanRef = dh->LookupForm<RE::Actor>(kHumanRef, kLoonaFile);
++		g_holdMarker = dh->LookupForm<RE::TESObjectREFR>(kHoldMarker, kLoonaFile);
++		g_formSpell = dh->LookupForm<RE::SpellItem>(kFormSpell, kLoonaFile);
++		logger::info("Loona: human npc {} human ref {} holding marker {} form power {}", g_humanNpc != nullptr, g_humanRef != nullptr, g_holdMarker != nullptr, g_formSpell != nullptr);
+ 		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
+ 		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
+ 		g_dialogueFollower = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
+@@ -1097,7 +1151,7 @@
+ 		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
+ 		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
+ 		logger::info("Loona: npc {} ref {} power {} | Light Foot {} | PNO {} | FearWet {} | SkyrimNet {}",
+-			g_npc != nullptr, g_loona != nullptr, g_callSpell != nullptr, g_lightFoot != nullptr, g_pnoQuest != nullptr, g_fearWet, g_skyrimNet);
++			g_npc != nullptr, g_hellRef != nullptr, g_callSpell != nullptr, g_lightFoot != nullptr, g_pnoQuest != nullptr, g_fearWet, g_skyrimNet);
+ 
+ 		if (auto holder = RE::ScriptEventSourceHolder::GetSingleton()) {
+ 			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
+@@ -1126,8 +1180,13 @@
+ 			break;
+ 		case SKSE::MessagingInterface::kPostLoadGame:
+ 		case SKSE::MessagingInterface::kNewGame:
+-			g_loona = nullptr;  // looked up again (same ref, just to be safe)
++			g_hellRef = nullptr;  // looked up again (same refs, just to be safe)
++			g_humanRef = nullptr;
+ 			g_growDirty = true;
++			std::thread([]() {
++				std::this_thread::sleep_for(3s);
++				SKSE::GetTaskInterface()->AddTask([]() { EnsureForms(); });
++			}).detach();
+ 			LC::ApplyCallPower();
+ 			LC::ApplyNoTraps();
+ 			SNRegisterAll();
+@@ -1182,11 +1241,11 @@
+ 		{ "iStaminaBase", &LC::spBase, 10, 2000 }, { "iStaminaPerLevel", &LC::spPerLvl, 0, 50 }, { "iStaminaMax", &LC::spMax, 10, 5000 }, { "iMagicka", &LC::mpBase, 0, 2000 },
+ 		{ "iMainSkillBase", &LC::mainBase, 1, 100 }, { "iMainSkillPerLevelX10", &LC::mainPerLvlX10, 0, 50 }, { "iSecondarySkillBase", &LC::secBase, 1, 100 },
+ 		{ "iSecondarySkillPerLevelX10", &LC::secPerLvlX10, 0, 50 }, { "iOtherSkills", &LC::otherBase, 1, 100 }, { "iSkillMax", &LC::skillMax, 1, 100 },
+-		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 },
++		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 }, { "iFormHours", &LC::cdFormH, 0, 48 },
+ 	};
+ 	const BoolSetting kBools[] = {
+ 		{ "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
+-		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions }, { "bGrowWithPlayer", &LC::growOn },
++		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions }, { "bGrowWithPlayer", &LC::growOn }, { "bFormPower", &LC::formPower },
+ 	};
+ }
+ 
+@@ -1238,7 +1297,9 @@
+ 	void ApplyNoTraps()
+ 	{
+ 		SKSE::GetTaskInterface()->AddTask([]() {
+-			if (SetBasePerk(g_npc, g_lightFoot, noTraps.load())) {
++			bool changed = SetBasePerk(g_npc, g_lightFoot, noTraps.load());
++			changed |= SetBasePerk(g_humanNpc, g_lightFoot, noTraps.load());
++			if (changed) {
+ 				if (auto a = Loona(); a && a->Is3DLoaded()) {
+ 					a->ApplyPerksFromBase();
+ 				}
+@@ -1261,6 +1322,14 @@
+ 			} else if (!want && player->HasSpell(g_callSpell)) {
+ 				player->RemoveSpell(g_callSpell);
+ 			}
++			if (g_formSpell) {
++				const bool wantForm = formPower.load() && g_powerUnlocked && FormsReady();
++				if (wantForm && !player->HasSpell(g_formSpell)) {
++					player->AddSpell(g_formSpell);
++				} else if (!wantForm && player->HasSpell(g_formSpell)) {
++					player->RemoveSpell(g_formSpell);
++				}
++			}
+ 		});
+ 	}
+ 
+@@ -1311,11 +1380,15 @@
+ 	void TestPopup(int a_kind) { ShowPopup(a_kind); }
+ 
+ 	bool IsHuman() { return g_human.load(); }
+-	bool HumanFormReady() { return g_humanSkin != nullptr && g_baseSkin != nullptr; }
+-	void SetHuman(bool a_human)
++	bool HumanFormReady() { return FormsReady(); }
++	void RequestFormChange()
+ 	{
+-		g_human = a_human;
+-		SKSE::GetTaskInterface()->AddTask([]() { ApplyForm(true); });
++		SKSE::GetTaskInterface()->AddTask([]() { ChangeForm(); });
++	}
++	float FormHoursLeft()
++	{
++		std::scoped_lock l(g_lock);
++		return HoursLeft(g_lastForm, static_cast<float>(cdFormH.load()));
+ 	}
+ 
+ 	Growth GetGrowth()
