@@ -1,0 +1,109 @@
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-20 19:51:21.155393134 -0500
++++ cf/lc/main.cpp	2026-12-20 19:51:13.655121378 -0500
+@@ -1018,16 +1018,16 @@
+ 	}
+ 
+ 	// ---------------------------------------------------------------- Infernal Grimoire quest
+-	void RunConsole(const std::string& a_cmd)
++	template <class... Args>
++	void Grim(const char* a_fn, Args... a_args)
+ 	{
+-		auto factory = RE::IFormFactory::GetConcreteFormFactoryByType<RE::Script>();
+-		auto script = factory ? factory->Create() : nullptr;
+-		if (!script) {
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !g_grimQuest) {
+ 			return;
+ 		}
+-		script->SetCommand(a_cmd);
+-		script->CompileAndRun(nullptr);
+-		delete script;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::TESQuest*>(g_grimQuest), std::forward<Args>(a_args)...);
++		vm->DispatchStaticCall("LoonaGrimoire", a_fn, args, cb);
+ 	}
+ 
+ 	bool GrimoireDone() { return g_gq >= 100; }
+@@ -1062,8 +1062,7 @@
+ 		g_gqLoc = loc->GetFormID();
+ 		g_gqChest = 0;
+ 		g_grimMarker->MoveTo(mk.get());
+-		RunConsole("SetStage LoonaGrimoireQuest 10");
+-		RunConsole("SetObjectiveDisplayed LoonaGrimoireQuest 10 1");
++		Grim("Begin", static_cast<RE::TESObjectREFR*>(mk.get()));
+ 		const std::string where = loc->GetName();
+ 		AddLog("Grimoire quest started: " + where);
+ 		Notify("Quest started: Infernal Grimoire");
+@@ -1076,9 +1075,7 @@
+ 			return;
+ 		}
+ 		g_gq = 20;
+-		RunConsole("SetObjectiveCompleted LoonaGrimoireQuest 10 1");
+-		RunConsole("SetStage LoonaGrimoireQuest 20");
+-		RunConsole("SetObjectiveDisplayed LoonaGrimoireQuest 20 1");
++		Grim("Found");
+ 		AddLog("Grimoire found");
+ 		SNEvent("grimoire_found", "The player found Loona's Infernal Grimoire and is carrying it.");
+ 	}
+@@ -1089,14 +1086,7 @@
+ 			return;
+ 		}
+ 		g_gq = 100;
+-		RunConsole("SetObjectiveCompleted LoonaGrimoireQuest 20 1");
+-		RunConsole("SetStage LoonaGrimoireQuest 100");
+-		if (auto pc = RE::PlayerCharacter::GetSingleton(); pc && g_grimItem) {
+-			const auto counts = pc->GetInventoryCounts();
+-			if (auto it = counts.find(g_grimItem); it != counts.end() && it->second > 0) {
+-				pc->RemoveItem(g_grimItem, it->second, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+-			}
+-		}
++		Grim("Given", static_cast<RE::TESObjectMISC*>(g_grimItem));
+ 		AddLog("Grimoire returned: human disguise unlocked");
+ 		Change(LC::grimoireReward.load(), "She got her grimoire back", "grimoire_returned",
+ 			"The player gave Loona her Infernal Grimoire. Its hellfire flowed back into her and she remembered how to take on her human disguise.", true);
+@@ -1136,11 +1126,8 @@
+ 		if (!best) {
+ 			return;
+ 		}
+-		best->AddObjectToContainer(g_grimItem, nullptr, 1, nullptr);
+ 		g_gqChest = best->GetFormID();
+-		if (g_grimMarker) {
+-			g_grimMarker->MoveTo(best);
+-		}
++		Grim("Placed", static_cast<RE::TESObjectREFR*>(best), static_cast<RE::TESObjectMISC*>(g_grimItem));
+ 		AddLog("Grimoire placed in this ruin's boss chest");
+ 		SNEvent("grimoire_near", "Loona suddenly smells sulfur and old hellfire: her Infernal Grimoire is somewhere in this ruin, close.");
+ 	}
+@@ -1157,13 +1144,9 @@
+ 		if (!loc || !cur || !(cur == loc || cur->IsParent(loc))) {
+ 			return;
+ 		}
+-		if (auto placed = pc->PlaceObjectAtMe(g_grimItem, false)) {
+-			g_gqChest = placed->GetFormID();
+-			if (g_grimMarker) {
+-				g_grimMarker->MoveTo(placed.get());
+-			}
+-			AddLog("Grimoire dropped near the player (no boss chest)");
+-		}
++		g_gqChest = pc->GetFormID();
++		Grim("Placed", static_cast<RE::TESObjectREFR*>(pc), static_cast<RE::TESObjectMISC*>(g_grimItem));
++		AddLog("Grimoire given straight to the player (no boss chest)");
+ 	}
+ 
+ 	void GrimoireDialogueTick()
+@@ -1824,13 +1807,7 @@
+ 			const int was = g_gq;
+ 			g_gq = 100;
+ 			if (was > 0 && was < 100) {
+-				RunConsole("SetStage LoonaGrimoireQuest 100");
+-			}
+-			if (auto pc = RE::PlayerCharacter::GetSingleton(); pc && g_grimItem) {
+-				const auto counts = pc->GetInventoryCounts();
+-				if (auto it = counts.find(g_grimItem); it != counts.end() && it->second > 0) {
+-					pc->RemoveItem(g_grimItem, it->second, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+-				}
++				Grim("Given", static_cast<RE::TESObjectMISC*>(g_grimItem));
+ 			}
+ 			AddLog("Grimoire quest skipped: human disguise unlocked");
+ 			ApplyCallPower();
