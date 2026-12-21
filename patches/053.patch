@@ -1,0 +1,788 @@
+diff -ruN base_now/fbr/Menu.cpp cf/fbr/Menu.cpp
+--- base_now/fbr/Menu.cpp	2026-12-20 22:56:53.438559334 -0500
++++ cf/fbr/Menu.cpp	2026-12-20 22:55:11.365743890 -0500
+@@ -58,6 +58,7 @@
+ 		ImGui::Text("Dirt and Blood: %s   |   SkyrimNet: %s", s.dnb ? "found" : "not found", s.net ? "found" : "not found");
+ 		ImGui::Text("Diapers ([Predator] ABDL Time): %s", s.diapers ? "found" : "not found");
+ 		ImGui::Text("Stain textures: 3BA %d, UBE %d   |   Fart sounds: %d", s.textures3BA, s.texturesUBE, s.sounds);
++		ImGui::Text("Loona Companion: %s", s.loonaManaged ? "handles Loona's farts and stains (fear can still make her pee)" : "not handling Loona");
+ 		ImGui::TextDisabled("Women only. Men (and a male player) and children are never affected.");
+ 
+ 		ImGui::SeparatorText("General");
+@@ -217,6 +218,31 @@
+ 	}
+ 
+ 	// ---------------------------------------------------------------- Serana
++	// ---------------------------------------------------------------- Player
++	void __stdcall RenderPlayer()
++	{
++		const auto s = FBR::GetStatus();
++		ImGui::SeparatorText("Fart power");
++		if (!s.fartPower) {
++			ImGui::TextWrapped("FearBodyReactions.esp is not loaded: enable it in your load order to get the power.");
++			return;
++		}
++		const bool has = FBR::PlayerHasFart();
++		ImGui::Text("Power: %s", has ? "learned" : "not learned");
++		if (has) {
++			if (ImGui::Button("Remove the Fart power")) FBR::SetPlayerFart(false);
++		} else {
++			if (ImGui::Button("Give me the Fart power")) FBR::SetPlayerFart(true);
++		}
++		ImGui::TextDisabled("Only give it to a female character.");
++		Slider("Cooldown", FBR::playerFartCdSec, 0, 600, "%d seconds");
++		ImGui::SeparatorText("Accident");
++		ImGui::Text("Death Soiling: %s   |   Long farts: %d", s.deathSoiling ? "found" : "NOT FOUND", s.longSounds);
++		if (!s.deathSoiling || s.longSounds <= 0) ImGui::TextDisabled("Needs Death Soiling (its long fart sounds) to work.");
++		Check(FBR::playerAccident, "A long fart can come out and soil you");
++		if (FBR::playerAccident) Slider("Accident chance", FBR::playerAccidentPct, 0, 100, "%d%%");
++	}
++
+ 	void __stdcall RenderSerana()
+ 	{
+ 		const auto s = FBR::GetStatus();
+@@ -375,6 +401,7 @@
+ 		SKSEMenuFramework::AddSectionItem("Who", RenderWho);
+ 		SKSEMenuFramework::AddSectionItem("Triggers", RenderTriggers);
+ 		SKSEMenuFramework::AddSectionItem("Soil Stain", RenderStain);
++		SKSEMenuFramework::AddSectionItem("Player", RenderPlayer);
+ 		SKSEMenuFramework::AddSectionItem("Serana", RenderSerana);
+ 		SKSEMenuFramework::AddSectionItem("Diapers", RenderDiapers);
+ 		SKSEMenuFramework::AddSectionItem("SkyrimNet", RenderNet);
+diff -ruN base_now/fbr/Settings.h cf/fbr/Settings.h
+--- base_now/fbr/Settings.h	2026-12-20 22:56:53.438722340 -0500
++++ cf/fbr/Settings.h	2026-12-20 22:55:11.365571509 -0500
+@@ -101,6 +101,11 @@
+ 	inline std::atomic<int>  diaperDaysMessy{ 3 }; // wet -> messy
+ 	inline std::atomic<bool> diaperOverflow{ true };
+ 
++	// ---- Player fart power (FearBodyReactions.esp)
++	inline std::atomic<int>  playerFartCdSec{ 60 };
++	inline std::atomic<bool> playerAccident{ true };   // needs Death Soiling (its long farts)
++	inline std::atomic<int>  playerAccidentPct{ 10 };
++
+ 	// ---- SkyrimNet
+ 	inline std::atomic<bool> net{ true };
+ 	inline std::atomic<bool> netFollowers{ true };
+@@ -141,7 +146,8 @@
+ 	struct Status
+ 	{
+ 		bool pno = false, dnb = false, net = false, diapers = false, serana = false;
+-		int  textures3BA = 0, texturesUBE = 0, sounds = 0;
++		int  textures3BA = 0, texturesUBE = 0, sounds = 0, longSounds = 0;
++		bool deathSoiling = false, fartPower = false, loonaManaged = false;
+ 		int  seranaAffinity = 0;
+ 		int  seranaDiaper = 0;  // 0 none, 1 clean, 2 wet, 3 messy
+ 		bool harkonGone = false, canConfess = false;
+@@ -150,6 +156,8 @@
+ 	Status GetStatus();
+ 	void   CleanPlayer();
+ 	void   CleanAll();
++	bool   PlayerHasFart();
++	void   SetPlayerFart(bool a_give);
+ 	void   OrderPee();
+ 	void   OrderFart();
+ 	void   ChangeDiaperOnTarget();
+diff -ruN base_now/fbr/main.cpp cf/fbr/main.cpp
+--- base_now/fbr/main.cpp	2026-12-20 22:56:53.440374966 -0500
++++ cf/fbr/main.cpp	2026-12-20 22:56:48.209438169 -0500
+@@ -29,6 +29,9 @@
+ 	constexpr RE::FormID kDiaper[4] = { 0, 0xD63, 0xD76, 0xD77 };  // 1 clean, 2 wet, 3 messy
+ 	constexpr auto       kTexFolder = "actors\\character\\FearBodyReactions\\";
+ 	constexpr auto       kSoundFolder = "Sound\\FX\\FearBodyReactions\\";
++	constexpr auto       kLongSoundFolder = "Sound\\FX\\CorpseFarts\\";  // Death Soiling's long farts
++	constexpr auto       kEspFile = "FearBodyReactions.esp";
++	constexpr RE::FormID kFartPower = 0x800;
+ 
+ 	std::recursive_mutex g_lock;
+ 
+@@ -43,6 +46,13 @@
+ 	std::unordered_set<RE::FormID> g_dnbEffects;
+ 	bool             g_skyrimNet = false;
+ 	int              g_tex3BA = 0, g_texUBE = 0, g_sounds = 0, g_lastSound = 0;
++	int              g_longSounds = 0, g_lastLong = 0;
++	bool             g_deathSoiling = false;
++	RE::SpellItem*   g_fartPower = nullptr;
++	std::chrono::steady_clock::time_point g_lastPlayerFart{};
++	// Loona Companion handles Loona's farts / soiling itself while its section is on
++	std::atomic<RE::FormID> g_loonaId{ 0 };
++	std::atomic<bool>       g_loonaManaged{ false };
+ 
+ 	struct Milestone
+ 	{
+@@ -203,6 +213,7 @@
+ 	}
+ 
+ 	bool SeranaManaged(RE::Actor* a) { return FBR::seranaOn && IsSerana(a); }
++	bool LoonaManaged(RE::Actor* a) { return a && g_loonaManaged && a->GetFormID() == g_loonaId; }
+ 
+ 	// general triggers (not Serana while her section is on)
+ 	bool Eligible(RE::Actor* a)
+@@ -299,6 +310,26 @@
+ 		handle.Play();
+ 	}
+ 
++	void PlayLongFart(RE::Actor* a)
++	{
++		auto audio = RE::BSAudioManager::GetSingleton();
++		if (!audio || g_longSounds <= 0 || !a) return;
++		const float falloff = a->IsPlayerRef() ? 1.0f : FartFalloff(a);
++		if (falloff <= 0.0f) return;
++		int n = RandomInt(1, g_longSounds);
++		if (g_longSounds > 1 && n == g_lastLong) n = n % g_longSounds + 1;
++		g_lastLong = n;
++		const auto path = std::format("{}fart{}.wav", kLongSoundFolder, n);
++		RE::BSResource::ID id{};
++		id.GenerateFromPath(path.c_str());
++		RE::BSSoundHandle handle;
++		audio->BuildSoundDataFromFile(handle, id, 0x1A, 1);
++		if (!handle.IsValid()) return;
++		if (auto root = a->Get3D()) handle.SetObjectToFollow(root);
++		handle.SetVolume(FBR::fartVolume.load() / 100.0f * falloff);
++		handle.Play();
++	}
++
+ 	// ---------------------------------------------------------------- SkyrimNet
+ 	void Narrate(RE::Actor* speaker, const std::string& text)
+ 	{
+@@ -654,6 +685,7 @@
+ 				r.poop = Roll(own.tPoop);
+ 				r.soil = !r.poop && Roll(own.tSoil);
+ 			}
++			if (LoonaManaged(a)) r.poop = r.soil = r.fart = false;  // Loona Companion handles the rest; fear can still make her pee
+ 			if (!Any(r) || !CooldownOk(a, FBR::cooldownSec)) return;
+ 			r = Apply(a, r, false);
+ 			if (!Any(r)) return;
+@@ -725,12 +757,48 @@
+ 		return false;
+ 	}
+ 
++	// ---------------------------------------------------------------- player fart power
++	void ShakeCamera(float strength, float seconds)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(nullptr), static_cast<float>(strength), static_cast<float>(seconds));
++		vm->DispatchStaticCall("Game", "ShakeCamera", args, cb);
++	}
++
++	void PlayerFart()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!pc || !pc->Is3DLoaded()) return;
++		const auto now = std::chrono::steady_clock::now();
++		if (g_lastPlayerFart.time_since_epoch().count() != 0 && now - g_lastPlayerFart < std::chrono::seconds(FBR::playerFartCdSec.load())) {
++			RE::DebugNotification("You can't force another one yet.");
++			return;
++		}
++		g_lastPlayerFart = now;
++		const bool canAccident = FBR::playerAccident && g_deathSoiling && g_longSounds > 0;
++		if (canAccident && Roll(FBR::playerAccidentPct)) {
++			PlayLongFart(pc);
++			ShakeCamera(0.35f, 0.7f);
++			if (!IsSoiled(pc)) ApplySoil(pc, FBR::soilMinHours, FBR::soilMaxHours);
++			AddLog("Player: a long fart came out and she soiled herself");
++			SendAccidentEvent(pc, "player_soiled", false, true);
++			if (FBR::net && FBR::netPlayer) SendFBREvent(pc, "player_fart_accident");
++			return;
++		}
++		PlayFart(pc);
++		AddLog("Player: short fart");
++		if (FBR::net && FBR::netPlayer) SendFBREvent(pc, "player_fart");
++	}
++
+ 	// ---------------------------------------------------------------- events
+ 	class Sinks :
+ 		public RE::BSTEventSink<RE::TESMagicEffectApplyEvent>,
+ 		public RE::BSTEventSink<RE::TESHitEvent>,
+ 		public RE::BSTEventSink<RE::TESCombatEvent>,
+ 		public RE::BSTEventSink<RE::TESContainerChangedEvent>,
++		public RE::BSTEventSink<RE::TESSpellCastEvent>,
+ 		public RE::BSTEventSink<RE::MenuOpenCloseEvent>,
+ 		public RE::BSTEventSink<SKSE::ModCallbackEvent>
+ 	{
+@@ -891,15 +959,40 @@
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+ 
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESSpellCastEvent* e, RE::BSTEventSource<RE::TESSpellCastEvent>*) override
++		{
++			if (e && g_fartPower && e->spell == g_fartPower->GetFormID() && e->object && e->object->IsPlayerRef()) {
++				SKSE::GetTaskInterface()->AddTask([]() { PlayerFart(); });
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
+ 		// Requests from other mods (Loona Companion): "FearWet_Request", num_arg 1 pee | 2 poop | 4 skip if stained
++		//   | 8 stain only (no sound) | 16 clean the stain. "FBR_LoonaManaged", num_arg 1/0: Loona Companion handles her farts.
+ 		RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* e, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
+ 		{
++			if (e && e->eventName == "FBR_LoonaManaged" && e->sender) {
++				g_loonaId = e->sender->GetFormID();
++				g_loonaManaged = e->numArg > 0.5f;
++				return RE::BSEventNotifyControl::kContinue;
++			}
+ 			if (!e || e->eventName != "FearWet_Request" || !e->sender) return RE::BSEventNotifyControl::kContinue;
+ 			auto a = e->sender->As<RE::Actor>();
+ 			const int flags = static_cast<int>(e->numArg + 0.5f);
+ 			SKSE::GetTaskInterface()->AddTask([h = a ? a->GetHandle() : RE::ActorHandle(), flags]() {
+ 				auto ap = h.get();
+ 				auto a = ap.get();
++				if (a && (flags & 16)) {
++					RemoveSoil(a, "cleaned herself");
++					return;
++				}
++				if (a && (flags & 8)) {
++					if (BaseOk(a)) {
++						ApplySoil(a, FBR::soilMinHours, FBR::soilMaxHours);
++						SendAccidentEvent(a, "follower_soiled", false, true);
++					}
++					return;
++				}
+ 				if (!BaseOk(a) || ((flags & 4) && IsSoiled(a))) return;
+ 				Result r;
+ 				r.pee = flags & 1;
+@@ -1050,7 +1143,7 @@
+ 		for (auto& h : lists->highActorHandles) {
+ 			auto ap = h.get();
+ 			auto a = ap.get();
+-			if (!Eligible(a) || a->IsInCombat()) continue;
++			if (!Eligible(a) || a->IsInCombat() || LoonaManaged(a)) continue;
+ 			const RE::FormID id = a->GetFormID();
+ 			int   soilPct = FBR::rnd.soil, fartPct = FBR::rnd.fart;
+ 			float sAvg = soilAvg, fAvg = fartAvg;
+@@ -1443,6 +1536,9 @@
+ 			g_tex3BA = CountFiles("Data/textures/actors/character/FearBodyReactions/soil{}.dds");
+ 			g_texUBE = CountFiles("Data/textures/actors/character/FearBodyReactions/soil{}_ube.dds");
+ 			g_sounds = CountFiles("Data/Sound/FX/FearBodyReactions/fart{}.wav");
++			g_longSounds = CountFiles("Data/Sound/FX/CorpseFarts/fart{}.wav");
++			g_deathSoiling = REX::W32::GetModuleHandleW(L"DeathSoiling") != nullptr;
++			g_fartPower = dh->LookupForm<RE::SpellItem>(kFartPower, kEspFile);
+ 			ResolveLists();
+ 			BuildPickList();
+ 			logger::info("PNO {} | Serana {} | diapers {} | D&B {} | SkyrimNet {} | stains 3BA {} UBE {} | farts {} | Kindred Judgment {}",
+@@ -1453,6 +1549,7 @@
+ 				holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
+ 				holder->AddEventSink<RE::TESCombatEvent>(Sinks::Get());
+ 				holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
++				holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
+ 			}
+ 			if (auto ui = RE::UI::GetSingleton()) ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
+ 			if (auto src = SKSE::GetModCallbackEventSource()) src->AddEventSink(Sinks::Get());
+@@ -1512,6 +1609,7 @@
+ 		{ "iSConfessMin", &FBR::sConfessMin, -100, 100 }, { "iSConfessMode", &FBR::sConfessMode, 0, 2 }, { "iSPeeCdHours", &FBR::sPeeCdHours, 0, 72 },
+ 		{ "iSFartCdHours", &FBR::sFartCdHours, 0, 72 }, { "iSGainCap", &FBR::sGainCap, 1, 50 }, { "iSLossCap", &FBR::sLossCap, 1, 50 },
+ 		{ "iDiaperDaysWet", &FBR::diaperDaysWet, 1, 30 }, { "iDiaperDaysMessy", &FBR::diaperDaysMessy, 1, 30 },
++		{ "iPlayerFartCdSec", &FBR::playerFartCdSec, 0, 3600 }, { "iPlayerAccidentPct", &FBR::playerAccidentPct, 0, 100 },
+ 	};
+ 	const BoolS kBools[] = {
+ 		{ "bEnabled", &FBR::enabled }, { "bFollowers", &FBR::followers }, { "bNpcs", &FBR::npcs }, { "bSoilOverlay", &FBR::soilOverlay },
+@@ -1519,6 +1617,7 @@
+ 		{ "bSBlockStained", &FBR::sBlockStained }, { "bDiapers", &FBR::diapersOn }, { "bDiapersOthers", &FBR::diapersOthers },
+ 		{ "bDiaperOverflow", &FBR::diaperOverflow }, { "bNet", &FBR::net }, { "bNetFollowers", &FBR::netFollowers }, { "bNetNpcs", &FBR::netNpcs },
+ 		{ "bNetPlayer", &FBR::netPlayer }, { "bNetCause", &FBR::netCause }, { "bNetActions", &FBR::netActions },
++		{ "bPlayerAccident", &FBR::playerAccident },
+ 	};
+ 	const char* kListKeys[FBR::kListCount] = { "Npc", "Blacklist", "NoStain" };
+ }
+@@ -1590,6 +1689,10 @@
+ 		s.textures3BA = g_tex3BA;
+ 		s.texturesUBE = g_texUBE;
+ 		s.sounds = g_sounds;
++		s.longSounds = g_longSounds;
++		s.deathSoiling = g_deathSoiling;
++		s.fartPower = g_fartPower != nullptr;
++		s.loonaManaged = g_loonaManaged;
+ 		std::scoped_lock l(g_lock);
+ 		s.seranaAffinity = static_cast<int>(g_seranaAff);
+ 		auto ser = FindSerana();
+@@ -1616,6 +1719,22 @@
+ 		});
+ 	}
+ 
++	bool PlayerHasFart()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		return pc && g_fartPower && pc->HasSpell(g_fartPower);
++	}
++
++	void SetPlayerFart(bool a_give)
++	{
++		SKSE::GetTaskInterface()->AddTask([a_give]() {
++			auto pc = RE::PlayerCharacter::GetSingleton();
++			if (!pc || !g_fartPower) return;
++			if (a_give && !pc->HasSpell(g_fartPower)) pc->AddSpell(g_fartPower);
++			else if (!a_give && pc->HasSpell(g_fartPower)) pc->RemoveSpell(g_fartPower);
++		});
++	}
++
+ 	void CleanAll()
+ 	{
+ 		SKSE::GetTaskInterface()->AddTask([]() {
+diff -ruN base_now/lc/Menu.cpp cf/lc/Menu.cpp
+--- base_now/lc/Menu.cpp	2026-12-20 22:56:53.461278453 -0500
++++ cf/lc/Menu.cpp	2026-12-20 22:56:43.409522941 -0500
+@@ -297,6 +297,39 @@
+ 		ImGui::TextDisabled("Below the minimum she refuses (and it costs a little affinity).");
+ 	}
+ 
++	// ---- Farts
++	void __stdcall RenderFarts()
++	{
++		const auto s = LC::GetStatus();
++		ImGui::Text("Short farts: %d   |   Long farts (Death Soiling): %d", s.shortFarts, s.longFarts);
++		ImGui::TextDisabled(s.fbrFound ? "Fear Body Reactions found: it does the stain and cleaning, and leaves her farts to this mod." : "Fear Body Reactions not found: no stain (sounds only).");
++		if (s.shortFarts == 0) ImGui::TextDisabled("No short farts found (they come from Fear Body Reactions).");
++		if (s.longFarts == 0) ImGui::TextDisabled("No long farts found: accidents can't happen (they come from Death Soiling).");
++		Check(LC::fartsOn, "Enable##fa");
++		if (!LC::fartsOn) return;
++		ImGui::SeparatorText("Fart on request");
++		Slider("Min affinity##fo1", LC::fartOrderMin, 0, 100);
++		Slider("Cooldown##fo2", LC::cdFartOrderH, 0, 48, "%d hours");
++		Check(LC::fartOrderAccident, "A long one can come out and soil her##fo3");
++		if (LC::fartOrderAccident) Slider("Accident chance##fo4", LC::fartOrderAccPct, 0, 100, "%d%%");
++		if (ImGui::Button("Ask her to fart")) LC::OrderFart();
++		ImGui::SameLine();
++		Left("Ready", s.hoursLeftFart);
++		ImGui::SeparatorText("Random farts");
++		Check(LC::rndFartOn, "Enable random farts##fr1");
++		if (LC::rndFartOn) {
++			Slider("Roll every##fr2", LC::rndFartHours, 1, 48, "%d game hours");
++			Slider("Fart chance##fr3", LC::rndFartPct, 0, 100, "%d%%");
++			Check(LC::rndAccident, "A long one can come out and soil her##fr4");
++			if (LC::rndAccident) Slider("Accident chance##fr5", LC::rndAccPct, 0, 100, "%d%%");
++		}
++		ImGui::SeparatorText("Cleaning");
++		ImGui::Text("Right now: %s", s.soiled ? "soiled" : "clean");
++		ImGui::TextDisabled("She can go clean herself up through SkyrimNet. Water and Dirt and Blood also clean her.");
++		Slider("Cleans up on her own after##fc1", LC::autoCleanHours, 0, 48, LC::autoCleanHours.load() == 0 ? "never" : "%d game hours");
++		if (s.soiled && ImGui::Button("Clean her now")) LC::CleanNow();
++	}
++
+ 	// ---- SkyrimNet
+ 	void __stdcall RenderSkyrimNet()
+ 	{
+@@ -342,6 +375,7 @@
+ 		SKSEMenuFramework::AddSectionItem("Affinity Rules", RenderRules);
+ 		SKSEMenuFramework::AddSectionItem("Cooldowns & Limits", RenderLimits);
+ 		SKSEMenuFramework::AddSectionItem("Needs (PNO)", RenderNeeds);
++		SKSEMenuFramework::AddSectionItem("Farts", RenderFarts);
+ 		SKSEMenuFramework::AddSectionItem("SkyrimNet", RenderSkyrimNet);
+ 		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
+ 		logger::info("Menu registered");
+diff -ruN base_now/lc/Settings.h cf/lc/Settings.h
+--- base_now/lc/Settings.h	2026-12-20 22:56:53.461428779 -0500
++++ cf/lc/Settings.h	2026-12-20 22:56:43.408753319 -0500
+@@ -46,6 +46,19 @@
+ 	inline std::atomic<int>  wetMinAffinity{ 80 };
+ 	inline std::atomic<int>  cdNeedsH{ 6 };
+ 
++	// ---- Farts and accidents
++	inline std::atomic<bool> fartsOn{ true };            // this mod handles her farts (Fear Body Reactions leaves them alone)
++	inline std::atomic<int>  fartOrderMin{ 40 };         // affinity to fart on request
++	inline std::atomic<int>  cdFartOrderH{ 2 };
++	inline std::atomic<bool> fartOrderAccident{ true };  // a long one can come out and soil her
++	inline std::atomic<int>  fartOrderAccPct{ 10 };
++	inline std::atomic<bool> rndFartOn{ true };
++	inline std::atomic<int>  rndFartHours{ 6 };
++	inline std::atomic<int>  rndFartPct{ 15 };
++	inline std::atomic<bool> rndAccident{ true };
++	inline std::atomic<int>  rndAccPct{ 3 };
++	inline std::atomic<int>  autoCleanHours{ 4 };        // 0 = never on her own
++
+ 	// ---- SkyrimNet
+ 	inline std::atomic<bool> skyrimNet{ true };
+ 	inline std::atomic<bool> skyrimNetActions{ true };
+@@ -108,6 +121,9 @@
+ 		int   affinity = 0;
+ 		int   gainedToday = 0;
+ 		int   lostToday = 0;
++		bool  fbrFound = false, soiled = false;
++		int   shortFarts = 0, longFarts = 0;
++		float hoursLeftFart = 0;
+ 		float hoursLeftCompliment = 0, hoursLeftFood = 0, hoursLeftWeapon = 0, hoursLeftInsult = 0, hoursLeftMock = 0, hoursLeftNeeds = 0;
+ 		std::deque<std::string> log;
+ 	};
+@@ -119,6 +135,8 @@
+ 	void        ApplyCallPower();
+ 	void        OrderPee();
+ 	void        OrderWetSelf();
++	void        OrderFart();
++	void        CleanNow();
+ 	void        TestPopup(int a_kind);
+ 
+ 	void LoadSettings();
+diff -ruN base_now/lc/main.cpp cf/lc/main.cpp
+--- base_now/lc/main.cpp	2026-12-20 22:56:53.463872457 -0500
++++ cf/lc/main.cpp	2026-12-20 22:56:48.194876635 -0500
+@@ -1,6 +1,7 @@
+ // Loona Companion: Call Loona power, no-traps toggle, affinity (with heart popups), PNO needs and SkyrimNet.
+ // The esp part lives in UBE_Loona_Follower.esp: LoonaCallPower 0x80C, LoonaClaws 0x80D, LoonaClawsPerk 0x80F.
+ #include <algorithm>
++#include <filesystem>
+ #include <unordered_map>
+ #include <vector>
+ #include <thread>
+@@ -26,7 +27,7 @@
+ 	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
+ 	constexpr RE::FormID kPNOConfigQuest = 0x87C;
+ 	constexpr std::uint32_t kSaveID = 'LOON';
+-	constexpr std::uint32_t kSaveVersion = 6;
++	constexpr std::uint32_t kSaveVersion = 7;
+ 	// human form: a separate NPC that waits disabled in her own holding cell
+ 	constexpr RE::FormID kHumanNPC = 0x817;
+ 	constexpr RE::FormID kHumanRef = 0x823;
+@@ -86,6 +87,11 @@
+ 	RE::TESQuest*    g_pnoQuest = nullptr;
+ 	bool             g_fearWet = false;
+ 	bool             g_skyrimNet = false;
++	bool             g_fbr = false;                 // Fear Body Reactions (stain + cleaning)
++	int              g_shortFarts = 0, g_longFarts = 0;
++	// saved: farts
++	float            g_lastFartOrder = -1e9f, g_lastRndFart = -1e9f, g_soiledAt = -1e9f;
++	bool             g_soiled = false;
+ 
+ 	// ---- saved state
+ 	float g_affinity = 0.0f;
+@@ -247,6 +253,10 @@
+ 			"Loona only. Use when the player asks Loona about her lost powers, her old human disguise or how she could get them back, or when Loona brings it up herself because she trusts the player: she tells them about her Infernal Grimoire.", "Grimoire");
+ 		SNRegisterAction("LoonaChangesForm",
+ 			"Loona only. Use when the player asks Loona to take on her human disguise or to go back to her hellhound form, or when Loona decides on her own to switch (to blend in among people, or to be her true self).", "Shift");
++		SNRegisterAction("LoonaFartsOnRequest",
++			"Loona only. Use when the player asks Loona to fart and she goes along with it.", "Fart");
++		SNRegisterAction("LoonaCleansHerself",
++			"Loona only. Use when Loona has soiled herself and either the player tells her to go clean up or she decides to do it herself.", "Clean");
+ 		logger::info("SkyrimNet decorator and actions registered");
+ 	}
+ 
+@@ -435,6 +445,170 @@
+ 		       static_cast<int>(g_affinity) >= a_min && CooldownDone(g_lastNeeds, static_cast<float>(LC::cdNeedsH.load()));
+ 	}
+ 
++	// ------------------------------------------------------------------ farts and accidents
++	int RollPct()
++	{
++		static std::mt19937 rng{ std::random_device{}() };
++		return std::uniform_int_distribution<int>(1, 100)(rng);
++	}
++
++	int CountWavs(const char* a_folder)
++	{
++		int n = 0;
++		for (int i = 1; i <= 40; ++i) {
++			std::error_code ec;
++			if (!std::filesystem::exists(std::format("Data/{}/fart{}.wav", a_folder, i), ec)) break;
++			n = i;
++		}
++		return n;
++	}
++
++	void PlayWav(RE::Actor* a, const char* a_folder, int a_count)
++	{
++		auto audio = RE::BSAudioManager::GetSingleton();
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!audio || !pc || !a || a_count <= 0) return;
++		if (pc->GetParentCell() != a->GetParentCell() && (pc->GetParentCell() && pc->GetParentCell()->IsInteriorCell())) return;
++		const float d = pc->GetPosition().GetDistance(a->GetPosition());
++		if (d >= 1800.0f) return;
++		const float vol = d <= 400.0f ? 1.0f : 1.0f - (d - 400.0f) / 1400.0f;
++		static int last = 0;
++		int n = RollPct() % a_count + 1;
++		if (a_count > 1 && n == last) n = n % a_count + 1;
++		last = n;
++		std::string path = std::format("{}/fart{}.wav", a_folder, n);
++		std::ranges::replace(path, '/', '\\');
++		RE::BSResource::ID id{};
++		id.GenerateFromPath(path.c_str());
++		RE::BSSoundHandle handle;
++		audio->BuildSoundDataFromFile(handle, id, 0x1A, 1);
++		if (!handle.IsValid()) return;
++		if (auto root = a->Get3D()) handle.SetObjectToFollow(root);
++		handle.SetVolume(vol);
++		handle.Play();
++	}
++
++	void FbrRequest(RE::Actor* a, float a_flags, const char* a_why)
++	{
++		SKSE::ModCallbackEvent ev{ "FearWet_Request", a_why, a_flags, a };
++		if (auto src = SKSE::GetModCallbackEventSource()) src->SendEvent(&ev);
++	}
++
++	// Tells Fear Body Reactions that this mod handles Loona's farts and stains
++	void SendManaged()
++	{
++		auto a = Loona();
++		if (!a || !g_fbr) return;
++		SKSE::ModCallbackEvent ev{ "FBR_LoonaManaged", "", LC::fartsOn ? 1.0f : 0.0f, a };
++		if (auto src = SKSE::GetModCallbackEventSource()) src->SendEvent(&ev);
++	}
++
++	void Flinch(RE::Actor* a)
++	{
++		a->SetGraphVariableFloat("staggerMagnitude", 0.15f);
++		a->NotifyAnimationGraph("staggerStart");
++	}
++
++	bool FartReady(RE::Actor* a)
++	{
++		return LC::fartsOn && a && a->Is3DLoaded() && !a->IsDead() && !a->IsInCombat();
++	}
++
++	void LoonaFart(RE::Actor* a, bool a_ordered)
++	{
++		const bool accOn = a_ordered ? LC::fartOrderAccident.load() : LC::rndAccident.load();
++		const int  pct = a_ordered ? LC::fartOrderAccPct.load() : LC::rndAccPct.load();
++		const bool accident = accOn && g_longFarts > 0 && !g_soiled && RollPct() <= pct;
++		if (accident) {
++			PlayWav(a, "Sound/FX/CorpseFarts", g_longFarts);
++			Flinch(a);
++			if (g_fbr) {
++				FbrRequest(a, 8.0f, "a fart that went wrong");
++				std::scoped_lock l(g_lock);
++				g_soiled = true;
++				g_soiledAt = Now();
++			}
++			AddLog(a_ordered ? "You asked for a fart - a long one came out and she soiled herself" : "A long fart slipped out and she soiled herself");
++			SNEvent(a_ordered ? "fart_accident_ordered" : "fart_accident",
++				"A long, wet fart came out of Loona and she soiled herself. She is horrified and mortified.");
++			return;
++		}
++		PlayWav(a, "Sound/FX/FearBodyReactions", g_shortFarts);
++		AddLog(a_ordered ? "She farted because you asked" : "A short fart slipped out of her");
++		SNEvent(a_ordered ? "ordered_fart" : "random_fart");
++	}
++
++	void CleanLoona(RE::Actor* a, const char* a_why, bool a_fade)
++	{
++		{
++			std::scoped_lock l(g_lock);
++			if (!g_soiled) return;
++			g_soiled = false;
++		}
++		if (a_fade) {
++			auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++			if (vm) {
++				RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++				vm->DispatchStaticCall("Game", "FadeOutGame", RE::MakeFunctionArguments(true, true, 0.0f, 0.6f), cb);
++			}
++			std::thread([h = a->GetHandle()]() {
++				std::this_thread::sleep_for(1500ms);
++				SKSE::GetTaskInterface()->AddTask([h]() {
++					auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++					if (vm) {
++						RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++						vm->DispatchStaticCall("Game", "FadeOutGame", RE::MakeFunctionArguments(false, true, 0.0f, 0.6f), cb);
++					}
++					if (auto ap = h.get()) FbrRequest(ap.get(), 16.0f, "cleaned herself");
++				});
++			}).detach();
++		} else {
++			FbrRequest(a, 16.0f, "cleaned herself");
++		}
++		AddLog(std::string("She cleaned herself up (") + a_why + ")");
++		if (a_fade) SNEvent("cleaned");
++	}
++
++	void FartTick(RE::Actor* a)
++	{
++		static int n = 0;
++		if (++n % 5 == 0) SendManaged();
++		if (g_soiled && LC::autoCleanHours.load() > 0 && Now() - g_soiledAt >= static_cast<float>(LC::autoCleanHours.load())) {
++			CleanLoona(a, "on her own after a while", false);
++		}
++		if (!LC::rndFartOn || !IsFollower(a) || !FartReady(a)) return;
++		if (auto ui = RE::UI::GetSingleton(); ui && ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) return;
++		const float now = Now();
++		if (g_lastRndFart < 0 || now < g_lastRndFart) {
++			g_lastRndFart = now;
++			return;
++		}
++		if (now - g_lastRndFart < static_cast<float>(std::max(1, LC::rndFartHours.load()))) return;
++		g_lastRndFart = now;
++		if (RollPct() <= LC::rndFartPct.load()) LoonaFart(a, false);
++	}
++
++	// Fear Body Reactions tells us when her stain is gone (water, Dirt and Blood, menu, timer)
++	class ModSink : public RE::BSTEventSink<SKSE::ModCallbackEvent>
++	{
++	public:
++		static ModSink* Get()
++		{
++			static ModSink s;
++			return &s;
++		}
++		RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* e, RE::BSTEventSource<SKSE::ModCallbackEvent>*) override
++		{
++			if (e && e->eventName == "FearWet_Accident" && e->strArg == "clean" && e->sender) {
++				if (auto a = e->sender->As<RE::Actor>(); a && IsLoona(a)) {
++					std::scoped_lock l(g_lock);
++					g_soiled = false;
++				}
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++
+ 	// ------------------------------------------------------------------ call power / perks
+ 	void Recruit(RE::Actor* a)
+ 	{
+@@ -1247,6 +1421,7 @@
+ 			StartGrimoire();  // no SkyrimNet to bring it up: she tells you on her own
+ 		}
+ 		RandomFormTick(a);
++		FartTick(a);
+ 	}
+ 
+ 	void StartTimer()
+@@ -1373,8 +1548,30 @@
+ 		DoWet(a, false);
+ 	}
+ 
++	bool Fart_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return IsLoona(a) && FartReady(a) && static_cast<int>(g_affinity) >= LC::fartOrderMin.load() &&
++		       CooldownDone(g_lastFartOrder, static_cast<float>(LC::cdFartOrderH.load()));
++	}
++	void Fart_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Fart_IsEligible(nullptr, a)) return;
++		Stamp(g_lastFartOrder);
++		LoonaFart(a, true);
++	}
++	bool Clean_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && g_soiled && !a->IsInCombat(); }
++	void Clean_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Clean_IsEligible(nullptr, a)) return;
++		CleanLoona(a, "she went to clean up", true);
++	}
++
+ 	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
+ 	{
++		vm->RegisterFunction("Fart_IsEligible", "LoonaCompanion", Fart_IsEligible);
++		vm->RegisterFunction("Fart_Execute", "LoonaCompanion", Fart_Execute);
++		vm->RegisterFunction("Clean_IsEligible", "LoonaCompanion", Clean_IsEligible);
++		vm->RegisterFunction("Clean_Execute", "LoonaCompanion", Clean_Execute);
+ 		vm->RegisterFunction("GetAffinity", "LoonaCompanion", GetAffinity);
+ 		vm->RegisterFunction("Compliment_IsEligible", "LoonaCompanion", Compliment_IsEligible);
+ 		vm->RegisterFunction("Compliment_Execute", "LoonaCompanion", Compliment_Execute);
+@@ -1439,6 +1636,10 @@
+ 		s->WriteRecordData(g_gqLoc);
+ 		s->WriteRecordData(g_gqChest);
+ 		s->WriteRecordData(g_lastRoll);
++		s->WriteRecordData(g_lastFartOrder);
++		s->WriteRecordData(g_lastRndFart);
++		s->WriteRecordData(g_soiledAt);
++		s->WriteRecordData(static_cast<std::uint8_t>(g_soiled));
+ 	}
+ 
+ 	void ResetState()
+@@ -1463,6 +1664,8 @@
+ 		g_gq = 0;
+ 		g_gqLoc = g_gqChest = 0;
+ 		g_lastRoll = -1e9f;
++		g_lastFartOrder = g_lastRndFart = g_soiledAt = -1e9f;
++		g_soiled = false;
+ 	}
+ 
+ 	void OnLoad(SKSE::SerializationInterface* s)
+@@ -1524,6 +1727,14 @@
+ 				s->ReadRecordData(g_gqChest);
+ 				s->ReadRecordData(g_lastRoll);
+ 			}
++			if (version >= 7) {
++				s->ReadRecordData(g_lastFartOrder);
++				s->ReadRecordData(g_lastRndFart);
++				s->ReadRecordData(g_soiledAt);
++				std::uint8_t so = 0;
++				s->ReadRecordData(so);
++				g_soiled = so != 0;
++			}
+ 		}
+ 	}
+ 
+@@ -1554,6 +1765,10 @@
+ 		g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
+ 		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
+ 		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++		g_fbr = REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
++		g_shortFarts = CountWavs("Sound/FX/FearBodyReactions");
++		g_longFarts = CountWavs("Sound/FX/CorpseFarts");
++		logger::info("Farts: short {} long {} | Fear Body Reactions {}", g_shortFarts, g_longFarts, g_fbr);
+ 		logger::info("Loona: npc {} ref {} power {} | Light Foot {} | PNO {} | FearWet {} | SkyrimNet {}",
+ 			g_npc != nullptr, g_hellRef != nullptr, g_callSpell != nullptr, g_lightFoot != nullptr, g_pnoQuest != nullptr, g_fearWet, g_skyrimNet);
+ 
+@@ -1571,6 +1786,9 @@
+ 		if (auto src = RE::LevelIncrease::GetEventSource()) {
+ 			src->AddEventSink(Sinks::Get());
+ 		}
++		if (auto src = SKSE::GetModCallbackEventSource()) {
++			src->AddEventSink(ModSink::Get());
++		}
+ 		LC::ApplyNoTraps();
+ 		StartTimer();
+ 		LC::RegisterMenu();
+@@ -1648,10 +1866,14 @@
+ 		{ "iSecondarySkillPerLevelX10", &LC::secPerLvlX10, 0, 50 }, { "iOtherSkills", &LC::otherBase, 1, 100 }, { "iSkillMax", &LC::skillMax, 1, 100 },
+ 		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 }, { "iFormHours", &LC::cdFormH, 0, 48 },
+ 		{ "iFormRandomHours", &LC::formRandomHours, 1, 168 }, { "iFormRandomChance", &LC::formRandomChance, 1, 100 }, { "iGrimoireAffinity", &LC::grimoireMinAff, -100, 100 }, { "iGrimoireReward", &LC::grimoireReward, 0, 50 },
++		{ "iFartMinAffinity", &LC::fartOrderMin, -100, 100 }, { "iFartOrderHours", &LC::cdFartOrderH, 0, 72 }, { "iFartOrderAccidentPct", &LC::fartOrderAccPct, 0, 100 },
++		{ "iRandomFartHours", &LC::rndFartHours, 1, 168 }, { "iRandomFartPct", &LC::rndFartPct, 0, 100 }, { "iRandomAccidentPct", &LC::rndAccPct, 0, 100 },
++		{ "iAutoCleanHours", &LC::autoCleanHours, 0, 72 },
+ 	};
+ 	const BoolSetting kBools[] = {
+ 		{ "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
+ 		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions }, { "bGrowWithPlayer", &LC::growOn }, { "bFormPower", &LC::formPower }, { "bFormAuto", &LC::formAuto }, { "bFormRandom", &LC::formRandom },
++		{ "bFarts", &LC::fartsOn }, { "bFartOrderAccident", &LC::fartOrderAccident }, { "bRandomFarts", &LC::rndFartOn }, { "bRandomAccident", &LC::rndAccident },
+ 	};
+ }
+ 
+@@ -1683,6 +1905,11 @@
+ 		s.hoursLeftInsult = HoursLeft(g_lastInsult, static_cast<float>(cdInsultH.load()));
+ 		s.hoursLeftMock = HoursLeft(g_lastMock, static_cast<float>(cdMockLooksH.load()));
+ 		s.hoursLeftNeeds = HoursLeft(g_lastNeeds, static_cast<float>(cdNeedsH.load()));
++		s.hoursLeftFart = HoursLeft(g_lastFartOrder, static_cast<float>(cdFartOrderH.load()));
++		s.fbrFound = g_fbr;
++		s.shortFarts = g_shortFarts;
++		s.longFarts = g_longFarts;
++		s.soiled = g_soiled;
+ 		s.log = g_log;
+ 		return s;
+ 	}
+@@ -1783,6 +2010,36 @@
+ 		});
+ 	}
+ 
++	void OrderFart()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto a = Loona();
++			if (!a || !a->Is3DLoaded()) {
++				Notify("Loona isn't here.");
++				return;
++			}
++			if (static_cast<int>(g_affinity) < fartOrderMin.load()) {
++				Notify("Loona: \"Are you serious? No.\"");
++				Change(amtRefuse.load(), "Asked her to fart - she refused");
++				SNEvent("refused_fart");
++				return;
++			}
++			if (!Fart_IsEligible(nullptr, a)) {
++				Notify("Loona: \"Not now.\"");
++				return;
++			}
++			Stamp(g_lastFartOrder);
++			LoonaFart(a, true);
++		});
++	}
++
++	void CleanNow()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			if (auto a = Loona()) CleanLoona(a, "menu", false);
++		});
++	}
++
+ 	void TestPopup(int a_kind) { ShowPopup(a_kind); }
+ 
+ 	bool IsHuman() { return g_human.load(); }
