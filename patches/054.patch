@@ -1,0 +1,83 @@
+diff -ruN base_now/fbr/Menu.cpp cf/fbr/Menu.cpp
+--- base_now/fbr/Menu.cpp	2026-12-20 23:24:43.775687186 -0500
++++ cf/fbr/Menu.cpp	2026-12-20 23:24:36.983002525 -0500
+@@ -241,6 +241,17 @@
+ 		if (!s.deathSoiling || s.longSounds <= 0) ImGui::TextDisabled("Needs Death Soiling (its long fart sounds) to work.");
+ 		Check(FBR::playerAccident, "A long fart can come out and soil you");
+ 		if (FBR::playerAccident) Slider("Accident chance", FBR::playerAccidentPct, 0, 100, "%d%%");
++		ImGui::SeparatorText("Your reaction (SkyrimNet)");
++		int r = FBR::playerReact.load();
++		bool ch = ImGui::RadioButton("Off##pr0", &r, 0);
++		ImGui::SameLine();
++		ch |= ImGui::RadioButton("Thought##pr1", &r, 1);
++		ImGui::SameLine();
++		ch |= ImGui::RadioButton("Spoken##pr2", &r, 2);
++		if (ch) {
++			FBR::playerReact = r;
++			Save();
++		}
+ 	}
+ 
+ 	void __stdcall RenderSerana()
+diff -ruN base_now/fbr/Settings.h cf/fbr/Settings.h
+--- base_now/fbr/Settings.h	2026-12-20 23:24:43.775928058 -0500
++++ cf/fbr/Settings.h	2026-12-20 23:24:36.982809420 -0500
+@@ -105,6 +105,7 @@
+ 	inline std::atomic<int>  playerFartCdSec{ 60 };
+ 	inline std::atomic<bool> playerAccident{ true };   // needs Death Soiling (its long farts)
+ 	inline std::atomic<int>  playerAccidentPct{ 10 };
++	inline std::atomic<int>  playerReact{ 2 };         // SkyrimNet: 0 off, 1 thought, 2 spoken line
+ 
+ 	// ---- SkyrimNet
+ 	inline std::atomic<bool> net{ true };
+diff -ruN base_now/fbr/main.cpp cf/fbr/main.cpp
+--- base_now/fbr/main.cpp	2026-12-20 23:24:43.776195155 -0500
++++ cf/fbr/main.cpp	2026-12-20 23:24:36.982497738 -0500
+@@ -767,6 +767,24 @@
+ 		vm->DispatchStaticCall("Game", "ShakeCamera", args, cb);
+ 	}
+ 
++	// the player reacts on her own through SkyrimNet (thought or spoken line), with the event in context
++	void PlayerReact(const std::string& a_event)
++	{
++		const int mode = FBR::playerReact.load();
++		if (!g_skyrimNet || !FBR::net || mode <= 0) return;
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		NetEvent(pc, a_event);
++		Later(800, [mode]() {
++			SKSE::GetTaskInterface()->AddTask([mode]() {
++				auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++				if (!vm) return;
++				RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++				auto args = RE::MakeFunctionArguments();
++				vm->DispatchStaticCall("SkyrimNetApi", mode == 1 ? "TriggerPlayerThought" : "TriggerPlayerDialogue", args, cb);
++			});
++		});
++	}
++
+ 	void PlayerFart()
+ 	{
+ 		auto pc = RE::PlayerCharacter::GetSingleton();
+@@ -785,11 +803,13 @@
+ 			AddLog("Player: a long fart came out and she soiled herself");
+ 			SendAccidentEvent(pc, "player_soiled", false, true);
+ 			if (FBR::net && FBR::netPlayer) SendFBREvent(pc, "player_fart_accident");
++			PlayerReact(std::format("{} tried to push out a fart, but a long, wet one came out instead and she soiled herself.", pc->GetDisplayFullName()));
+ 			return;
+ 		}
+ 		PlayFart(pc);
+ 		AddLog("Player: short fart");
+ 		if (FBR::net && FBR::netPlayer) SendFBREvent(pc, "player_fart");
++		PlayerReact(std::format("{} let out a short fart.", pc->GetDisplayFullName()));
+ 	}
+ 
+ 	// ---------------------------------------------------------------- events
+@@ -1609,7 +1629,7 @@
+ 		{ "iSConfessMin", &FBR::sConfessMin, -100, 100 }, { "iSConfessMode", &FBR::sConfessMode, 0, 2 }, { "iSPeeCdHours", &FBR::sPeeCdHours, 0, 72 },
+ 		{ "iSFartCdHours", &FBR::sFartCdHours, 0, 72 }, { "iSGainCap", &FBR::sGainCap, 1, 50 }, { "iSLossCap", &FBR::sLossCap, 1, 50 },
+ 		{ "iDiaperDaysWet", &FBR::diaperDaysWet, 1, 30 }, { "iDiaperDaysMessy", &FBR::diaperDaysMessy, 1, 30 },
+-		{ "iPlayerFartCdSec", &FBR::playerFartCdSec, 0, 3600 }, { "iPlayerAccidentPct", &FBR::playerAccidentPct, 0, 100 },
++		{ "iPlayerFartCdSec", &FBR::playerFartCdSec, 0, 3600 }, { "iPlayerAccidentPct", &FBR::playerAccidentPct, 0, 100 }, { "iPlayerReact", &FBR::playerReact, 0, 2 },
+ 	};
+ 	const BoolS kBools[] = {
+ 		{ "bEnabled", &FBR::enabled }, { "bFollowers", &FBR::followers }, { "bNpcs", &FBR::npcs }, { "bSoilOverlay", &FBR::soilOverlay },
