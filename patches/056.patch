@@ -1,0 +1,150 @@
+diff -ruN chk2/fbr/Menu.cpp /home/claude/cf/fbr/Menu.cpp
+--- a/fbr/Menu.cpp	2026-12-22 01:31:38.639168602 -0500
++++ b/fbr/Menu.cpp	2026-12-22 01:31:28.301625508 -0500
+@@ -260,17 +260,16 @@
+ 		if (!s.deathSoiling || s.longSounds <= 0) ImGui::TextDisabled("Needs Death Soiling (its long fart sounds) to work.");
+ 		Check(FBR::playerAccident, "A long fart can come out and soil you");
+ 		if (FBR::playerAccident) Slider("Accident chance", FBR::playerAccidentPct, 0, 100, "%d%%");
+-		ImGui::SeparatorText("Your reaction (SkyrimNet)");
+-		int r = FBR::playerReact.load();
+-		bool ch = ImGui::RadioButton("Off##pr0", &r, 0);
+-		ImGui::SameLine();
+-		ch |= ImGui::RadioButton("Thought##pr1", &r, 1);
+-		ImGui::SameLine();
+-		ch |= ImGui::RadioButton("Spoken##pr2", &r, 2);
+-		if (ch) {
+-			FBR::playerReact = r;
++		ImGui::SeparatorText("Reactions (SkyrimNet)");
++		bool me = FBR::playerReact.load() > 0;
++		if (ImGui::Checkbox("You laugh or say it slipped out##pr", &me)) {
++			FBR::playerReact = me ? 1 : 0;
+ 			Save();
+ 		}
++		ImGui::TextDisabled("A fixed short line in your voice, no AI-generated thoughts.");
++		Check(FBR::witnessFollowers, "Followers nearby can comment or laugh##wf");
++		Check(FBR::witnessNpcs, "Other NPCs nearby can comment or laugh##wn");
++		ImGui::TextDisabled("Only the closest one who heard it reacts.");
+ 	}
+ 
+ 	void __stdcall RenderSerana()
+diff -ruN chk2/fbr/Settings.h /home/claude/cf/fbr/Settings.h
+--- a/fbr/Settings.h	2026-12-22 01:31:38.638965402 -0500
++++ b/fbr/Settings.h	2026-12-22 01:31:28.301402345 -0500
+@@ -113,7 +113,9 @@
+ 	inline std::atomic<int>  playerFartCdSec{ 60 };
+ 	inline std::atomic<bool> playerAccident{ true };   // needs Death Soiling (its long farts)
+ 	inline std::atomic<int>  playerAccidentPct{ 10 };
+-	inline std::atomic<int>  playerReact{ 2 };         // SkyrimNet: 0 off, 1 thought, 2 spoken line
++	inline std::atomic<int>  playerReact{ 1 };         // 0 off, else a fixed short line (laugh / "it slipped out")
++	inline std::atomic<bool> witnessFollowers{ true }; // the nearest follower can react to the player's fart
++	inline std::atomic<bool> witnessNpcs{ true };      // the nearest other NPC can react
+ 
+ 	// ---- SkyrimNet
+ 	inline std::atomic<bool> net{ true };
+diff -ruN chk2/fbr/main.cpp /home/claude/cf/fbr/main.cpp
+--- a/fbr/main.cpp	2026-12-22 01:31:38.639095908 -0500
++++ b/fbr/main.cpp	2026-12-22 01:31:30.456764019 -0500
+@@ -798,20 +798,66 @@
+ 		vm->DispatchStaticCall("Game", "ShakeCamera", args, cb);
+ 	}
+ 
+-	// the player reacts on her own through SkyrimNet (thought or spoken line), with the event in context
+-	void PlayerReact(const std::string& a_event)
++	// the player only says a fixed short line (no LLM: no random thoughts)
++	void PlayerReact(bool accident)
+ 	{
+-		const int mode = FBR::playerReact.load();
+-		if (!g_skyrimNet || !FBR::net || mode <= 0) return;
+-		auto pc = RE::PlayerCharacter::GetSingleton();
+-		NetEvent(pc, a_event + " Her reaction is very short: a few words at most, like a quick mutter or an \"oops\".");
+-		Later(800, [mode]() {
+-			SKSE::GetTaskInterface()->AddTask([mode]() {
++		if (!g_skyrimNet || !FBR::net || FBR::playerReact.load() <= 0) return;
++		static const char* kShort[] = { "Oops... that slipped out.", "Hehe... excuse me.", "Oh! That just slipped out.", "Hah! Pardon me.", "Whoops... sorry.", "Hehe. Oops." };
++		static const char* kMess[] = { "Oh no... that slipped out.", "Oops... that wasn't just a fart.", "Ugh... that slipped out. Gods.", "Oh... oh no." };
++		std::string line = accident ? kMess[RandomInt(0, 3)] : kShort[RandomInt(0, 5)];
++		Later(400, [line]() {
++			SKSE::GetTaskInterface()->AddTask([line]() {
+ 				auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+ 				if (!vm) return;
+ 				RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
+-				auto args = RE::MakeFunctionArguments();
+-				vm->DispatchStaticCall("SkyrimNetApi", mode == 1 ? "TriggerPlayerThought" : "TriggerPlayerDialogue", args, cb);
++				auto args = RE::MakeFunctionArguments(RE::BSFixedString(line.c_str()));
++				vm->DispatchStaticCall("SkyrimNetApi", "TriggerPlayerTTS", args, cb);
++			});
++		});
++	}
++
++	// nearest follower / NPC who heard it (by the menu checkboxes)
++	RE::Actor* FartWitness()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto lists = RE::ProcessLists::GetSingleton();
++		if (!pc || !lists) return nullptr;
++		RE::Actor* best = nullptr;
++		float      bestD = 900.0f;
++		for (auto& h : lists->highActorHandles) {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!a || a->IsDead() || !a->Is3DLoaded() || a->IsChild() || a->GetParentCell() != pc->GetParentCell()) continue;
++			if (g_npcKw && !a->HasKeyword(g_npcKw)) continue;
++			if (a->IsHostileToActor(pc)) continue;
++			const bool fol = IsFollower(a);
++			if (fol ? !FBR::witnessFollowers : !FBR::witnessNpcs) continue;
++			const float d = pc->GetPosition().GetDistance(a->GetPosition());
++			if (d < bestD) {
++				bestD = d;
++				best = a;
++			}
++		}
++		return best;
++	}
++
++	void WitnessReact(bool accident)
++	{
++		if (!g_skyrimNet || !FBR::net || !FBR::netPlayer) return;
++		Later(1800, [accident]() {
++			SKSE::GetTaskInterface()->AddTask([accident]() {
++				auto pc = RE::PlayerCharacter::GetSingleton();
++				if (!pc) return;
++				const std::string p = pc->GetDisplayFullName();
++				auto w = FartWitness();
++				if (!w) {
++					NetEvent(pc, accident ? std::format("{} tried to push out a fart, but a long, wet one came out and she soiled herself.", p) : std::format("{} let out a short fart.", p));
++					return;
++				}
++				const std::string n = w->GetDisplayFullName();
++				Narrate(w, accident ?
++					std::format("*{} tried to push out a fart, but a long, wet one came out instead and she soiled herself, right next to {}. {} reacts to it in a short line: disgust, awkwardness, teasing or pretending not to notice.*", p, n, n) :
++					std::format("*{} just let out a short fart right next to {}. {} reacts to it in a short line: laughing, teasing or wrinkling their nose.*", p, n, n));
+ 			});
+ 		});
+ 	}
+@@ -833,14 +879,14 @@
+ 			if (!IsSoiled(pc)) ApplySoil(pc, FBR::soilMinHours, FBR::soilMaxHours);
+ 			AddLog("Player: a long fart came out and she soiled herself");
+ 			SendAccidentEvent(pc, "player_soiled", false, true);
+-			if (FBR::net && FBR::netPlayer) SendFBREvent(pc, "player_fart_accident");
+-			PlayerReact(std::format("{} tried to push out a fart, but a long, wet one came out instead and she soiled herself.", pc->GetDisplayFullName()));
++			PlayerReact(true);
++			WitnessReact(true);
+ 			return;
+ 		}
+ 		PlayFart(pc);
+ 		AddLog("Player: short fart");
+-		if (FBR::net && FBR::netPlayer) SendFBREvent(pc, "player_fart");
+-		PlayerReact(std::format("{} let out a short fart.", pc->GetDisplayFullName()));
++		PlayerReact(false);
++		WitnessReact(false);
+ 	}
+ 
+ 	// ---------------------------------------------------------------- events
+@@ -1676,6 +1722,7 @@
+ 		{ "bSBlockStained", &FBR::sBlockStained }, { "bDiapers", &FBR::diapersOn }, { "bDiapersOthers", &FBR::diapersOthers },
+ 		{ "bDiaperOverflow", &FBR::diaperOverflow }, { "bNet", &FBR::net }, { "bNetFollowers", &FBR::netFollowers }, { "bNetNpcs", &FBR::netNpcs },
+ 		{ "bNetPlayer", &FBR::netPlayer }, { "bNetCause", &FBR::netCause }, { "bNetActions", &FBR::netActions },
++		{ "bWitnessFollowers", &FBR::witnessFollowers }, { "bWitnessNpcs", &FBR::witnessNpcs },
+ 		{ "bPlayerAccident", &FBR::playerAccident },
+ 	};
+ 	const char* kListKeys[FBR::kListCount] = { "Npc", "Blacklist", "NoStain" };
