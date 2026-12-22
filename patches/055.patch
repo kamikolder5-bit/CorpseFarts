@@ -1,0 +1,193 @@
+diff -ruN chk/fbr/Menu.cpp /home/claude/cf/fbr/Menu.cpp
+--- a/fbr/Menu.cpp	2026-12-22 01:00:13.589091049 -0500
++++ b/fbr/Menu.cpp	2026-12-22 01:00:56.951196432 -0500
+@@ -162,6 +162,10 @@
+ 			ListUi(FBR::kListNpcs, "No NPCs added.");
+ 			Picker(g_search, sizeof(g_search), FBR::kListNpcs, "np");
+ 		}
++		ImGui::SeparatorText("Enemies");
++		Check(FBR::enemies, "Affect female enemies (women fighting you)##ene");
++		ImGui::TextDisabled("Adult women hostile to you. Followers, listed NPCs and Serana keep their own settings.");
++		ImGui::TextDisabled("Their chances are in Triggers > Enemies.");
+ 	}
+ 
+ 	// ---------------------------------------------------------------- Triggers
+@@ -183,6 +187,21 @@
+ 			Slider("Soil every (average)##rs", FBR::rndSoilHours, 1, 96, "%d game hours");
+ 			ImGui::TextDisabled("Farts can still happen while she is stained; a new stain waits until she is clean.");
+ 		}
++		ImGui::SeparatorText("Enemies");
++		if (!FBR::enemies) ImGui::TextDisabled("Off: enable \"Affect female enemies\" in Who.");
++		if (ImGui::TreeNode("Enemy: fear spell or shout")) {
++			TriggerUi(FBR::eFear, true, true, true, false);
++			ImGui::TreePop();
++		}
++		if (ImGui::TreeNode("Enemy: low health")) {
++			TriggerUi(FBR::eLowHealth, true, true, true, false);
++			if (FBR::eLowHealth.on) Slider("Health below##elhp", FBR::eLowHealthPct, 5, 75, "%d%%");
++			ImGui::TreePop();
++		}
++		if (ImGui::TreeNode("Enemy: shock spells")) {
++			TriggerUi(FBR::eShock, true, true, true, false);
++			ImGui::TreePop();
++		}
+ 		ImGui::SeparatorText("Player hit by shock");
+ 		ImGui::TextDisabled("Only if your character is a woman.");
+ 		TriggerUi(FBR::playerShock, true, true, true, false);
+@@ -377,6 +396,7 @@
+ 		Check(FBR::net, "Enable SkyrimNet##net");
+ 		Check(FBR::netFollowers, "Followers react to their accidents##nf");
+ 		Check(FBR::netNpcs, "Listed NPCs react to their accidents##nn");
++		Check(FBR::netEnemies, "Enemies react to their accidents##ne");
+ 		Check(FBR::netPlayer, "Player's accidents are remembered##np");
+ 		Check(FBR::netCause, "Include the cause (fear, shock...)##nc");
+ 		Check(FBR::netActions, "Serana actions (compliment, insult, mock, comfort, pee, fart)##na");
+diff -ruN chk/fbr/Settings.h /home/claude/cf/fbr/Settings.h
+--- a/fbr/Settings.h	2026-12-22 01:00:13.589245323 -0500
++++ b/fbr/Settings.h	2026-12-22 01:00:56.948477208 -0500
+@@ -23,6 +23,7 @@
+ 	inline std::atomic<bool> enabled{ true };
+ 	inline std::atomic<bool> followers{ true };
+ 	inline std::atomic<bool> npcs{ false };
++	inline std::atomic<bool> enemies{ false };   // women fighting the player
+ 	inline std::atomic<int>  cooldownSec{ 180 };
+ 	inline std::atomic<int>  lowHealthPct{ 25 };
+ 	inline std::atomic<int>  fartVolume{ 100 };  // %
+@@ -37,6 +38,13 @@
+ 	inline std::atomic<int> rndSoilHours{ 24 }; // soil: average game hours between rolls, per woman
+ 	inline Trigger* const kTriggers[] = { &fear, &lowHealth, &shock, &playerShock, &rnd };
+ 
++	// ---- Enemies (women hostile to the player; own chances)
++	inline Trigger eFear{ "EFear", "Enemy: fear spell or shout", { true }, { 50 }, { 10 }, { 15 }, { 0 } };
++	inline Trigger eLowHealth{ "ELowHealth", "Enemy: low health", { true }, { 30 }, { 5 }, { 10 }, { 0 } };
++	inline Trigger eShock{ "EShock", "Enemy: shock spells", { true }, { 30 }, { 10 }, { 15 }, { 0 } };
++	inline Trigger* const kEnemyTriggers[] = { &eFear, &eLowHealth, &eShock };
++	inline std::atomic<int> eLowHealthPct{ 25 };
++
+ 	// ---- Soil stain
+ 	inline std::atomic<bool> soilOverlay{ true };
+ 	inline std::atomic<int>  soilAlpha{ 100 };
+@@ -111,6 +119,7 @@
+ 	inline std::atomic<bool> net{ true };
+ 	inline std::atomic<bool> netFollowers{ true };
+ 	inline std::atomic<bool> netNpcs{ true };
++	inline std::atomic<bool> netEnemies{ true };
+ 	inline std::atomic<bool> netPlayer{ true };
+ 	inline std::atomic<bool> netCause{ true };
+ 	inline std::atomic<bool> netActions{ true };
+diff -ruN chk/fbr/main.cpp /home/claude/cf/fbr/main.cpp
+--- a/fbr/main.cpp	2026-12-22 01:00:13.589410967 -0500
++++ b/fbr/main.cpp	2026-12-22 01:00:56.950834115 -0500
+@@ -224,6 +224,16 @@
+ 		return FBR::npcs && InList(a, FBR::kListNpcs);
+ 	}
+ 
++	// women fighting the player (not followers, not listed NPCs, not Serana)
++	bool EnemyEligible(RE::Actor* a)
++	{
++		if (!FBR::enemies || !BaseOk(a) || a->IsPlayerRef() || SeranaManaged(a) || IsFollower(a)) return false;
++		if (g_npcKw && !a->HasKeyword(g_npcKw)) return false;
++		if (Eligible(a)) return false;
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		return pc && a->IsHostileToActor(pc);
++	}
++
+ 	bool CooldownOk(RE::Actor* a, int sec)
+ 	{
+ 		std::scoped_lock l(g_lock);
+@@ -701,6 +711,27 @@
+ 		});
+ 	}
+ 
++	void EnemyAccident(RE::ActorHandle h, FBR::Trigger* t, std::string cause)
++	{
++		SKSE::GetTaskInterface()->AddTask([h, t, cause]() {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!EnemyEligible(a)) return;
++			Result r = RollTrigger(*t);
++			if (!Any(r) || !CooldownOk(a, FBR::cooldownSec)) return;
++			r = Apply(a, r, false);
++			if (!Any(r)) return;
++			const std::string name = a->GetDisplayFullName();
++			AddLog(std::format("Enemy {} {} ({})", name, What(r), cause));
++			SendAccidentEvent(a, (r.poop || r.soil) ? "enemy_soiled" : "enemy_pee", r.pee, r.poop || r.soil);
++			if (FBR::netEnemies) {
++				const std::string c = FBR::netCause ? " from " + cause : "";
++				std::string smell = (r.poop || r.soil) ? " There is a foul smell of feces coming from her." : " There is a visible wet patch and the smell of urine.";
++				Narrate(a, std::format("*{}, fighting the player, just {}{}.{}*" DESC_ONLY, name, What(r), c, smell, name));
++			}
++		});
++	}
++
+ 	void Later(int ms, std::function<void()> f)
+ 	{
+ 		std::thread([ms, f]() {
+@@ -865,6 +896,11 @@
+ 				if (shock && FBR::sShock.on) Later(300, [h = a->GetHandle()]() { SeranaAccident(h, &FBR::sShock, "being electrocuted"); });
+ 				return RE::BSEventNotifyControl::kContinue;
+ 			}
++			if (EnemyEligible(a)) {
++				if (fear && FBR::eFear.on) Later(800, [h = a->GetHandle()]() { EnemyAccident(h, &FBR::eFear, "sheer terror"); });
++				else if (shock && FBR::eShock.on) Later(300, [h = a->GetHandle()]() { EnemyAccident(h, &FBR::eShock, "being electrocuted"); });
++				return RE::BSEventNotifyControl::kContinue;
++			}
+ 			if (!Eligible(a)) return RE::BSEventNotifyControl::kContinue;
+ 			if (fear && FBR::fear.on) Later(800, [h = a->GetHandle()]() { GeneralAccident(h, &FBR::fear, "sheer terror"); });
+ 			else if (shock && FBR::shock.on) Later(300, [h = a->GetHandle()]() { GeneralAccident(h, &FBR::shock, "being electrocuted"); });
+@@ -876,21 +912,23 @@
+ 			auto a = e && e->target ? e->target->As<RE::Actor>() : nullptr;
+ 			if (!a || a->IsPlayerRef()) return RE::BSEventNotifyControl::kContinue;
+ 			const bool serana = SeranaManaged(a);
+-			if (!(serana ? (BaseOk(a) && FBR::sLowHealth.on) : (Eligible(a) && FBR::lowHealth.on))) return RE::BSEventNotifyControl::kContinue;
+-			Later(150, [h = a->GetHandle(), serana]() {
+-				SKSE::GetTaskInterface()->AddTask([h, serana]() {
++			const bool enemy = !serana && FBR::eLowHealth.on && EnemyEligible(a);
++			if (!enemy && !(serana ? (BaseOk(a) && FBR::sLowHealth.on) : (Eligible(a) && FBR::lowHealth.on))) return RE::BSEventNotifyControl::kContinue;
++			Later(150, [h = a->GetHandle(), serana, enemy]() {
++				SKSE::GetTaskInterface()->AddTask([h, serana, enemy]() {
+ 					auto ap = h.get();
+ 					auto a = ap.get();
+ 					if (!a || a->IsDead()) return;
+ 					auto  av = a->AsActorValueOwner();
+ 					float cur = av->GetActorValue(RE::ActorValue::kHealth), max = av->GetPermanentActorValue(RE::ActorValue::kHealth);
+-					const int pct = serana ? FBR::sLowHealthPct.load() : FBR::lowHealthPct.load();
++					const int pct = serana ? FBR::sLowHealthPct.load() : (enemy ? FBR::eLowHealthPct.load() : FBR::lowHealthPct.load());
+ 					if (max <= 0 || cur <= 0 || cur / max * 100.0f > pct) return;
+ 					{
+ 						std::scoped_lock l(g_lock);
+ 						if (!g_lowHealthDone.insert(a->GetFormID()).second) return;
+ 					}
+ 					if (serana) SeranaAccident(h, &FBR::sLowHealth, "the fear of dying");
++					else if (enemy) EnemyAccident(h, &FBR::eLowHealth, "the fear of dying");
+ 					else GeneralAccident(h, &FBR::lowHealth, "the fear of dying");
+ 				});
+ 			});
+@@ -1630,9 +1668,10 @@
+ 		{ "iSFartCdHours", &FBR::sFartCdHours, 0, 72 }, { "iSGainCap", &FBR::sGainCap, 1, 50 }, { "iSLossCap", &FBR::sLossCap, 1, 50 },
+ 		{ "iDiaperDaysWet", &FBR::diaperDaysWet, 1, 30 }, { "iDiaperDaysMessy", &FBR::diaperDaysMessy, 1, 30 },
+ 		{ "iPlayerFartCdSec", &FBR::playerFartCdSec, 0, 3600 }, { "iPlayerAccidentPct", &FBR::playerAccidentPct, 0, 100 }, { "iPlayerReact", &FBR::playerReact, 0, 2 },
++		{ "iELowHealthPct", &FBR::eLowHealthPct, 5, 75 },
+ 	};
+ 	const BoolS kBools[] = {
+-		{ "bEnabled", &FBR::enabled }, { "bFollowers", &FBR::followers }, { "bNpcs", &FBR::npcs }, { "bSoilOverlay", &FBR::soilOverlay },
++		{ "bEnabled", &FBR::enabled }, { "bFollowers", &FBR::followers }, { "bNpcs", &FBR::npcs }, { "bEnemies", &FBR::enemies }, { "bNetEnemies", &FBR::netEnemies }, { "bSoilOverlay", &FBR::soilOverlay },
+ 		{ "bCleanWater", &FBR::cleanWater }, { "bCleanDnB", &FBR::cleanDnB }, { "bSerana", &FBR::seranaOn }, { "bSPhobiaNet", &FBR::sPhobiaNet },
+ 		{ "bSBlockStained", &FBR::sBlockStained }, { "bDiapers", &FBR::diapersOn }, { "bDiapersOthers", &FBR::diapersOthers },
+ 		{ "bDiaperOverflow", &FBR::diaperOverflow }, { "bNet", &FBR::net }, { "bNetFollowers", &FBR::netFollowers }, { "bNetNpcs", &FBR::netNpcs },
+@@ -1888,6 +1927,7 @@
+ 			};
+ 			for (auto* t : kTriggers) trig(t);
+ 			for (auto* t : kSeranaTriggers) trig(t);
++			for (auto* t : kEnemyTriggers) trig(t);
+ 		}
+ 	}
+ 
+@@ -1908,6 +1948,7 @@
+ 		};
+ 		for (auto* t : kTriggers) trig(t);
+ 		for (auto* t : kSeranaTriggers) trig(t);
++		for (auto* t : kEnemyTriggers) trig(t);
+ 		f << "\n[Lists]\n";
+ 		std::scoped_lock lk(g_listLock);
+ 		for (int l = 0; l < kListCount; ++l) {
