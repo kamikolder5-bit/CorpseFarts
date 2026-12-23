@@ -1,0 +1,280 @@
+diff -ruN A3/mf/main.cpp B3/mf/main.cpp
+--- a/mf/main.cpp	2026-12-23 08:30:49.215075905 -0500
++++ b/mf/main.cpp	2026-12-23 08:30:49.216291722 -0500
+@@ -1,26 +1,61 @@
+-// Mae's Farewell: once the player reaches level 30, or finishes the main quest or Dawnguard,
+-// Mae (ZRG_Mae.esp) goes home to Daggerfall the next time the player sleeps. She leaves the
+-// player's service, hands back what she carried, vanishes, and leaves a letter.
++// Mae's Farewell (ZRG_Mae.esp)
++//  - Dawnguard finished on the Dawnguard side: Mae stays for good.
++//  - Player sides with the vampires: Mae leaves without a word at the next loading screen.
++//  - Player reaches level 30 before finishing Dawnguard: Mae goes home to Daggerfall the next
++//    time the player sleeps, and leaves a letter.
++// Can be turned off in the SKSE Menu Framework menu or MaeFarewell.ini.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
+ #include <spdlog/sinks/basic_file_sink.h>
++#include <cctype>
+ 
+ namespace logger = SKSE::log;
+ 
+ namespace
+ {
+ 	constexpr const char* kPlugin = "ZRG_Mae.esp";
++	constexpr const char* kIni = "Data/SKSE/Plugins/MaeFarewell.ini";
+ 	constexpr RE::FormID  kMaeRef = 0x803;
+ 	constexpr RE::FormID  kLetter = 0xA15;
+-	constexpr RE::FormID  kDeparted = 0xA16;
++	constexpr RE::FormID  kState = 0xA16;      // 0 pending, 1 went home, 2 left (vampires), 3 stays
+ 	constexpr RE::FormID  kRecruited = 0xA17;
+ 	constexpr std::uint16_t kLevel = 30;
+ 
+-	RE::Actor*       g_mae{ nullptr };
++	enum State : int { kPending = 0, kWentHome = 1, kLeftVampires = 2, kStays = 3 };
++
++	std::atomic<bool> g_enabled{ true };
++
++	RE::Actor*         g_mae{ nullptr };
+ 	RE::TESObjectBOOK* g_letter{ nullptr };
+-	RE::TESGlobal*   g_departed{ nullptr };
+-	RE::TESGlobal*   g_recruited{ nullptr };
+-	RE::TESQuest*    g_mq305{ nullptr };
+-	RE::TESQuest*    g_dlc1vq08{ nullptr };
+-	RE::TESQuest*    g_followerQuest{ nullptr };
++	RE::TESGlobal*     g_state{ nullptr };
++	RE::TESGlobal*     g_recruited{ nullptr };
++	RE::TESGlobal*     g_vampLine{ nullptr };
++	RE::TESQuest*      g_dlc1vq08{ nullptr };
++	RE::TESQuest*      g_followerQuest{ nullptr };
++
++	void LoadIni()
++	{
++		std::ifstream f(kIni);
++		std::string line;
++		while (std::getline(f, line)) {
++			auto eq = line.find('=');
++			if (eq == std::string::npos) continue;
++			auto k = line.substr(0, eq);
++			k.erase(std::remove_if(k.begin(), k.end(), ::isspace), k.end());
++			if (k == "bEnabled") g_enabled = line.find('1', eq) != std::string::npos;
++		}
++	}
++	void SaveIni()
++	{
++		std::ofstream f(kIni, std::ios::trunc);
++		f << "[General]\n; 1 = Mae can leave (level 30 before Dawnguard, or siding with the vampires), 0 = she never leaves\n";
++		f << "bEnabled=" << (g_enabled ? 1 : 0) << "\n";
++	}
++
++	int GetState() { return g_state ? static_cast<int>(g_state->value) : kPending; }
++	void SetState(int s) { if (g_state) g_state->value = static_cast<float>(s); }
+ 
+ 	bool InFollowerAlias()
+ 	{
+@@ -44,94 +79,156 @@
+ 		logger::info("Called DialogueFollowerScript.DismissFollower: {}", ok);
+ 	}
+ 
+-	bool Ready()
++	bool Usable() { return g_mae && g_state && !g_mae->IsDead() && !g_mae->IsDisabled(); }
++
++	void MarkRecruited()
+ 	{
+-		auto player = RE::PlayerCharacter::GetSingleton();
+-		bool level = player && player->GetLevel() >= kLevel;
+-		bool mq = g_mq305 && g_mq305->IsCompleted();
+-		bool dg = g_dlc1vq08 && g_dlc1vq08->IsCompleted();
+-		logger::info("Check: level {} (>= {}: {}), main quest done: {}, Dawnguard done: {}",
+-			player ? player->GetLevel() : 0, kLevel, level, mq, dg);
+-		return level || mq || dg;
++		if (g_mae && g_recruited && (g_mae->IsPlayerTeammate() || InFollowerAlias()) && g_recruited->value < 1.0f) {
++			g_recruited->value = 1.0f;
++			logger::info("Mae has been the player's follower");
++		}
+ 	}
+ 
+-	void Leave()
++	bool DawnguardDoneForDawnguard()
++	{
++		return g_dlc1vq08 && g_dlc1vq08->IsCompleted() && g_vampLine && g_vampLine->value < 1.0f;
++	}
++	bool SidedWithVampires() { return g_vampLine && g_vampLine->value >= 1.0f; }
++
++	// Mae leaves: off duty, gear back to the player, gone a moment later.
++	void Leave(bool a_letter)
+ 	{
+ 		auto player = RE::PlayerCharacter::GetSingleton();
+ 		if (!player || !g_mae) return;
+-		g_departed->value = 1.0f;
+-		logger::info("Mae is going home to Daggerfall");
++		SetState(a_letter ? kWentHome : kLeftVampires);
++		logger::info(a_letter ? "Mae is going home to Daggerfall" : "Mae is leaving: the player sided with the vampires");
+ 
+ 		if (InFollowerAlias()) DismissViaVanilla();
+ 
+-		// hand back everything she carried
+ 		int moved = 0;
+ 		auto inv = g_mae->GetInventory();
+ 		for (auto& [obj, data] : inv) {
+-			if (!obj || data.first <= 0) continue;
+-			if (obj->Is(RE::FormType::LeveledItem)) continue;
++			if (!obj || data.first <= 0 || obj->Is(RE::FormType::LeveledItem)) continue;
+ 			g_mae->RemoveItem(obj, data.first, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, player);
+ 			++moved;
+ 		}
+ 		logger::info("Moved {} item stacks to the player", moved);
+ 
+-		if (g_letter) player->AddObjectToContainer(g_letter, nullptr, 1, nullptr);
+-		RE::DebugNotification("You find a letter from Mae among your things.");
++		if (a_letter) {
++			if (g_letter) player->AddObjectToContainer(g_letter, nullptr, 1, nullptr);
++			RE::DebugNotification("You find a letter from Mae among your things.");
++		}
+ 
+-		// vanish a moment later, after the dismissal script has run
+ 		std::thread([] {
+ 			std::this_thread::sleep_for(3s);
+ 			SKSE::GetTaskInterface()->AddTask([] {
+-				if (g_mae) {
+-					g_mae->Disable();
+-					logger::info("Mae disabled");
+-				}
++				if (g_mae) { g_mae->Disable(); logger::info("Mae disabled"); }
+ 			});
+ 		}).detach();
+ 	}
+ 
++	// Checked often: Dawnguard side done -> she stays. Returns true if her fate is settled.
++	bool SettleStay()
++	{
++		if (GetState() != kPending) return true;
++		if (DawnguardDoneForDawnguard()) {
++			SetState(kStays);
++			logger::info("Dawnguard finished on the Dawnguard side: Mae stays for good");
++			return true;
++		}
++		return false;
++	}
++
+ 	struct SleepSink : RE::BSTEventSink<RE::TESSleepStopEvent>
+ 	{
+ 		RE::BSEventNotifyControl ProcessEvent(const RE::TESSleepStopEvent*, RE::BSTEventSource<RE::TESSleepStopEvent>*) override
+ 		{
+ 			SKSE::GetTaskInterface()->AddTask([] {
+-				if (!g_mae || !g_departed || !g_recruited) return;
+-				if (g_departed->value >= 1.0f) return;
+-				if (g_mae->IsDead() || g_mae->IsDisabled()) return;
+-				if (g_mae->IsPlayerTeammate() || InFollowerAlias()) {
+-					if (g_recruited->value < 1.0f) logger::info("Mae has been the player's follower");
+-					g_recruited->value = 1.0f;
+-				}
+-				if (g_recruited->value < 1.0f) {
+-					logger::info("Player slept, but Mae was never recruited");
+-					return;
+-				}
+-				if (Ready()) Leave();
++				if (!Usable()) return;
++				MarkRecruited();
++				if (SettleStay() || !g_enabled) return;
++				if (SidedWithVampires()) return;  // handled at the next loading screen
++				auto player = RE::PlayerCharacter::GetSingleton();
++				int lvl = player ? player->GetLevel() : 0;
++				logger::info("Slept: level {}, recruited {}", lvl, g_recruited && g_recruited->value >= 1.0f);
++				if (g_recruited && g_recruited->value >= 1.0f && lvl >= kLevel) Leave(true);
+ 			});
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+ 	};
+ 	SleepSink g_sleep;
+ 
++	struct MenuSink : RE::BSTEventSink<RE::MenuOpenCloseEvent>
++	{
++		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* e, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
++		{
++			if (!e || e->opening || e->menuName != RE::LoadingMenu::MENU_NAME) return RE::BSEventNotifyControl::kContinue;
++			SKSE::GetTaskInterface()->AddTask([] {
++				if (!Usable()) return;
++				MarkRecruited();
++				if (SettleStay() || !g_enabled) return;
++				if (SidedWithVampires() && g_recruited && g_recruited->value >= 1.0f) Leave(false);
++			});
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++	MenuSink g_menu;
++
++	const char* StateText()
++	{
++		if (!g_state) return "ZRG_Mae.esp not found";
++		switch (GetState()) {
++		case kWentHome: return "She went home to Daggerfall";
++		case kLeftVampires: return "She left (you sided with the vampires)";
++		case kStays: return "She stays for good (Dawnguard finished on the Dawnguard side)";
++		default: return "Undecided";
++		}
++	}
++
++	void __stdcall RenderMenu()
++	{
++		bool v = g_enabled.load();
++		if (ImGui::Checkbox("Mae can leave##en", &v)) { g_enabled = v; SaveIni(); }
++		ImGui::TextDisabled("Finish Dawnguard on the Dawnguard side and she stays for good.");
++		ImGui::TextDisabled("Side with the vampires and she leaves at the next loading screen.");
++		ImGui::TextDisabled("Reach level 30 before finishing Dawnguard and she goes home the next time you sleep.");
++		ImGui::Separator();
++		ImGui::Text("Status: %s", StateText());
++		ImGui::Text("Recruited at least once: %s", g_recruited && g_recruited->value >= 1.0f ? "yes" : "no");
++	}
++
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu (edit MaeFarewell.ini instead)");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Mae's Farewell");
++		SKSEMenuFramework::AddSectionItem("Settings", RenderMenu);
++	}
++
+ 	void OnMessage(SKSE::MessagingInterface::Message* m)
+ 	{
+ 		if (m->type != SKSE::MessagingInterface::kDataLoaded) return;
+ 		auto dh = RE::TESDataHandler::GetSingleton();
+ 		if (auto ref = dh->LookupForm<RE::TESObjectREFR>(kMaeRef, kPlugin)) g_mae = ref->As<RE::Actor>();
+ 		g_letter = dh->LookupForm<RE::TESObjectBOOK>(kLetter, kPlugin);
+-		g_departed = dh->LookupForm<RE::TESGlobal>(kDeparted, kPlugin);
++		g_state = dh->LookupForm<RE::TESGlobal>(kState, kPlugin);
+ 		g_recruited = dh->LookupForm<RE::TESGlobal>(kRecruited, kPlugin);
+-		g_mq305 = dh->LookupForm<RE::TESQuest>(0x46EF2, "Skyrim.esm");
++		g_vampLine = dh->LookupForm<RE::TESGlobal>(0x587A, "Dawnguard.esm");
+ 		g_dlc1vq08 = dh->LookupForm<RE::TESQuest>(0x7C25, "Dawnguard.esm");
+ 		g_followerQuest = dh->LookupForm<RE::TESQuest>(0x750BA, "Skyrim.esm");
+-		logger::info("Forms: Mae {}, letter {}, globals {}/{}, MQ305 {}, DLC1VQ08 {}, DialogueFollower {}",
+-			g_mae != nullptr, g_letter != nullptr, g_departed != nullptr, g_recruited != nullptr,
+-			g_mq305 != nullptr, g_dlc1vq08 != nullptr, g_followerQuest != nullptr);
+-		if (!g_mae || !g_departed || !g_recruited) {
++		logger::info("Forms: Mae {}, letter {}, globals {}/{}, vampire line {}, DLC1VQ08 {}, DialogueFollower {}",
++			g_mae != nullptr, g_letter != nullptr, g_state != nullptr, g_recruited != nullptr,
++			g_vampLine != nullptr, g_dlc1vq08 != nullptr, g_followerQuest != nullptr);
++		RegisterMenu();
++		if (!g_mae || !g_state || !g_recruited) {
+ 			logger::error("ZRG_Mae.esp forms missing, Mae's Farewell is off");
+ 			return;
+ 		}
+ 		RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESSleepStopEvent>(&g_sleep);
++		RE::UI::GetSingleton()->AddEventSink<RE::MenuOpenCloseEvent>(&g_menu);
+ 	}
+ 
+ 	void SetupLog()
+@@ -151,6 +248,8 @@
+ {
+ 	SKSE::Init(a_skse);
+ 	SetupLog();
++	LoadIni();
++	SaveIni();
+ 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
+ 	logger::info("Mae's Farewell loaded");
+ 	return true;
