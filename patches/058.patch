@@ -1,6 +1,6 @@
 diff -ruN A/fs/Menu.cpp B/fs/Menu.cpp
 --- a/fs/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/fs/Menu.cpp	2026-12-23 04:27:34.661829848 -0500
++++ b/fs/Menu.cpp	2026-12-23 04:42:01.246868553 -0500
 @@ -0,0 +1,94 @@
 +// Fire and Steam Hurt menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
 +#ifndef NOMINMAX
@@ -98,7 +98,7 @@ diff -ruN A/fs/Menu.cpp B/fs/Menu.cpp
 +}
 diff -ruN A/fs/Settings.h B/fs/Settings.h
 --- a/fs/Settings.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/fs/Settings.h	2026-12-23 04:27:34.661843323 -0500
++++ b/fs/Settings.h	2026-12-23 04:42:01.246919497 -0500
 @@ -0,0 +1,43 @@
 +#pragma once
 +// Fire and Steam Hurt: settings (FireAndSteamHurt.ini) and what the menu shows.
@@ -145,7 +145,7 @@ diff -ruN A/fs/Settings.h B/fs/Settings.h
 +}
 diff -ruN A/fs/main.cpp B/fs/main.cpp
 --- a/fs/main.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/fs/main.cpp	2026-12-23 04:27:34.661851187 -0500
++++ b/fs/main.cpp	2026-12-23 04:42:01.246930059 -0500
 @@ -0,0 +1,446 @@
 +// Fire and Steam Hurt: standing in real flames or steam hurts. Fires are found by looking
 +// for the flames in the 3D model, so any campfire, brazier or torch from any mod works,
@@ -229,7 +229,7 @@ diff -ruN A/fs/main.cpp B/fs/main.cpp
 +		auto geo = o->AsGeometry();
 +		if (!geo) return -1;
 +		auto& prop = geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect];
-+		auto  effect = prop ? RE::netimmerse_cast<RE::BSEffectShaderProperty*>(prop.get()) : nullptr;
++		auto  effect = prop ? ::netimmerse_cast<RE::BSEffectShaderProperty*>(prop.get()) : nullptr;
 +		if (!effect) return -1;  // real flames are effect shaders, burnt wood and coals are not
 +		std::string tex;
 +		if (auto mat = static_cast<RE::BSEffectShaderMaterial*>(effect->material)) {
