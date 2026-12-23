@@ -1,0 +1,27 @@
+diff -ruN A5/mf/main.cpp B5/mf/main.cpp
+--- a/mf/main.cpp	2026-12-23 08:38:21.495509940 -0500
++++ b/mf/main.cpp	2026-12-23 08:38:21.497018798 -0500
+@@ -3,7 +3,7 @@
+ //  - Level 30 without finishing Dawnguard, or level 25 after Dawnguard without destroying the
+ //    Dark Brotherhood: she goes home the next time the player sleeps (letter).
+ //  - Player sides with the vampires, joins the Dark Brotherhood or the Thieves Guild: she leaves
+-//    at the next loading screen (a letter for each).
++//    at the next loading screen, no letter, just a message.
+ //  She takes everything she carried with her.
+ // Can be turned off in the SKSE Menu Framework menu or MaeFarewell.ini.
+ #ifndef NOMINMAX
+@@ -128,8 +128,12 @@
+ 
+ 		if (InFollowerAlias()) DismissViaVanilla();
+ 
+-		if (letter) player->AddObjectToContainer(letter, nullptr, 1, nullptr);
+-		RE::DebugNotification("You find a letter from Mae among your things.");
++		if (a_state == kWentHome) {
++			if (letter) player->AddObjectToContainer(letter, nullptr, 1, nullptr);
++			RE::DebugNotification("You find a letter from Mae among your things.");
++		} else {
++			RE::DebugNotification("Mae left, disgusted and saddened.");
++		}
+ 
+ 		std::thread([] {
+ 			std::this_thread::sleep_for(3s);
