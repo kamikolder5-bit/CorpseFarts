@@ -1,0 +1,181 @@
+diff -ruN A2/mf/main.cpp B2/mf/main.cpp
+--- a/mf/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/mf/main.cpp	2026-12-23 07:45:31.820213169 -0500
+@@ -0,0 +1,157 @@
++// Mae's Farewell: once the player reaches level 30, or finishes the main quest or Dawnguard,
++// Mae (ZRG_Mae.esp) goes home to Daggerfall the next time the player sleeps. She leaves the
++// player's service, hands back what she carried, vanishes, and leaves a letter.
++#include <spdlog/sinks/basic_file_sink.h>
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	constexpr const char* kPlugin = "ZRG_Mae.esp";
++	constexpr RE::FormID  kMaeRef = 0x803;
++	constexpr RE::FormID  kLetter = 0xA15;
++	constexpr RE::FormID  kDeparted = 0xA16;
++	constexpr RE::FormID  kRecruited = 0xA17;
++	constexpr std::uint16_t kLevel = 30;
++
++	RE::Actor*       g_mae{ nullptr };
++	RE::TESObjectBOOK* g_letter{ nullptr };
++	RE::TESGlobal*   g_departed{ nullptr };
++	RE::TESGlobal*   g_recruited{ nullptr };
++	RE::TESQuest*    g_mq305{ nullptr };
++	RE::TESQuest*    g_dlc1vq08{ nullptr };
++	RE::TESQuest*    g_followerQuest{ nullptr };
++
++	bool InFollowerAlias()
++	{
++		if (!g_followerQuest || !g_mae) return false;
++		for (auto& [id, handle] : g_followerQuest->refAliasMap) {
++			auto ref = handle.get();
++			if (ref && ref.get() == g_mae) return true;
++		}
++		return false;
++	}
++
++	void DismissViaVanilla()
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !g_followerQuest) return;
++		auto policy = vm->GetObjectHandlePolicy();
++		auto handle = policy->GetHandleForObject(RE::TESQuest::FORMTYPE, g_followerQuest);
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<std::int32_t>(0), static_cast<std::int32_t>(0));
++		bool ok = vm->DispatchMethodCall(handle, "DialogueFollowerScript", "DismissFollower", args, cb);
++		logger::info("Called DialogueFollowerScript.DismissFollower: {}", ok);
++	}
++
++	bool Ready()
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		bool level = player && player->GetLevel() >= kLevel;
++		bool mq = g_mq305 && g_mq305->IsCompleted();
++		bool dg = g_dlc1vq08 && g_dlc1vq08->IsCompleted();
++		logger::info("Check: level {} (>= {}: {}), main quest done: {}, Dawnguard done: {}",
++			player ? player->GetLevel() : 0, kLevel, level, mq, dg);
++		return level || mq || dg;
++	}
++
++	void Leave()
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		if (!player || !g_mae) return;
++		g_departed->value = 1.0f;
++		logger::info("Mae is going home to Daggerfall");
++
++		if (InFollowerAlias()) DismissViaVanilla();
++
++		// hand back everything she carried
++		int moved = 0;
++		auto inv = g_mae->GetInventory();
++		for (auto& [obj, data] : inv) {
++			if (!obj || data.first <= 0) continue;
++			if (obj->Is(RE::FormType::LeveledItem)) continue;
++			g_mae->RemoveItem(obj, data.first, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, player);
++			++moved;
++		}
++		logger::info("Moved {} item stacks to the player", moved);
++
++		if (g_letter) player->AddObjectToContainer(g_letter, nullptr, 1, nullptr);
++		RE::DebugNotification("You find a letter from Mae among your things.");
++
++		// vanish a moment later, after the dismissal script has run
++		std::thread([] {
++			std::this_thread::sleep_for(3s);
++			SKSE::GetTaskInterface()->AddTask([] {
++				if (g_mae) {
++					g_mae->Disable();
++					logger::info("Mae disabled");
++				}
++			});
++		}).detach();
++	}
++
++	struct SleepSink : RE::BSTEventSink<RE::TESSleepStopEvent>
++	{
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESSleepStopEvent*, RE::BSTEventSource<RE::TESSleepStopEvent>*) override
++		{
++			SKSE::GetTaskInterface()->AddTask([] {
++				if (!g_mae || !g_departed || !g_recruited) return;
++				if (g_departed->value >= 1.0f) return;
++				if (g_mae->IsDead() || g_mae->IsDisabled()) return;
++				if (g_mae->IsPlayerTeammate() || InFollowerAlias()) {
++					if (g_recruited->value < 1.0f) logger::info("Mae has been the player's follower");
++					g_recruited->value = 1.0f;
++				}
++				if (g_recruited->value < 1.0f) {
++					logger::info("Player slept, but Mae was never recruited");
++					return;
++				}
++				if (Ready()) Leave();
++			});
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++	SleepSink g_sleep;
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type != SKSE::MessagingInterface::kDataLoaded) return;
++		auto dh = RE::TESDataHandler::GetSingleton();
++		if (auto ref = dh->LookupForm<RE::TESObjectREFR>(kMaeRef, kPlugin)) g_mae = ref->As<RE::Actor>();
++		g_letter = dh->LookupForm<RE::TESObjectBOOK>(kLetter, kPlugin);
++		g_departed = dh->LookupForm<RE::TESGlobal>(kDeparted, kPlugin);
++		g_recruited = dh->LookupForm<RE::TESGlobal>(kRecruited, kPlugin);
++		g_mq305 = dh->LookupForm<RE::TESQuest>(0x46EF2, "Skyrim.esm");
++		g_dlc1vq08 = dh->LookupForm<RE::TESQuest>(0x7C25, "Dawnguard.esm");
++		g_followerQuest = dh->LookupForm<RE::TESQuest>(0x750BA, "Skyrim.esm");
++		logger::info("Forms: Mae {}, letter {}, globals {}/{}, MQ305 {}, DLC1VQ08 {}, DialogueFollower {}",
++			g_mae != nullptr, g_letter != nullptr, g_departed != nullptr, g_recruited != nullptr,
++			g_mq305 != nullptr, g_dlc1vq08 != nullptr, g_followerQuest != nullptr);
++		if (!g_mae || !g_departed || !g_recruited) {
++			logger::error("ZRG_Mae.esp forms missing, Mae's Farewell is off");
++			return;
++		}
++		RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESSleepStopEvent>(&g_sleep);
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "MaeFarewell.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("log", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] %v");
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	logger::info("Mae's Farewell loaded");
++	return true;
++}
+diff -ruN A2/xmake.lua B2/xmake.lua
+--- a/xmake.lua	2026-12-23 07:45:31.812616558 -0500
++++ b/xmake.lua	2026-12-23 07:45:31.818107693 -0500
+@@ -160,3 +160,16 @@
+     add_headerfiles("fs/**.h")
+     add_includedirs("fs", "src")
+     set_pcxxheader("src/pch.h")
++
++target("MaeFarewell")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "MaeFarewell",
++        author = "CorpseFarts",
++        description = "Mae goes home to Daggerfall after level 30, the main quest or Dawnguard"
++    })
++
++    add_files("mf/**.cpp")
++    add_includedirs("mf", "src")
++    set_pcxxheader("src/pch.h")
