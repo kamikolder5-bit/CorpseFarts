@@ -1,0 +1,218 @@
+diff -ruN A/sr/main.cpp B/sr/main.cpp
+--- a/sr/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/sr/main.cpp	2026-12-23 01:28:06.533956537 -0500
+@@ -0,0 +1,192 @@
++// Save Recycle Bin: saves deleted from the game's menus go to the Windows Recycle Bin
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <Windows.h>
++#include <shellapi.h>
++#include <psapi.h>
++#pragma comment(lib, "shell32.lib")
++#pragma comment(lib, "psapi.lib")
++
++extern "C" IMAGE_DOS_HEADER __ImageBase;
++
++namespace
++{
++	using DeleteFileA_t = BOOL(WINAPI*)(LPCSTR);
++	using DeleteFileW_t = BOOL(WINAPI*)(LPCWSTR);
++	DeleteFileA_t g_origA = nullptr;
++	DeleteFileW_t g_origW = nullptr;
++	thread_local bool g_inside = false;
++	std::mutex g_hookLock;
++
++	bool IsSaveFile(const std::wstring& p)
++	{
++		auto ext = std::filesystem::path(p).extension().wstring();
++		std::ranges::transform(ext, ext.begin(), ::towlower);
++		return ext == L".ess" || ext == L".skse";
++	}
++
++	bool InSaveMenu()
++	{
++		auto ui = RE::UI::GetSingleton();
++		if (!ui) return false;
++		return ui->IsMenuOpen(RE::JournalMenu::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
++	}
++
++	bool ToRecycleBin(const std::wstring& path)
++	{
++		wchar_t full[MAX_PATH * 4]{};
++		if (!GetFullPathNameW(path.c_str(), static_cast<DWORD>(std::size(full) - 2), full, nullptr)) return false;
++		std::wstring from(full);
++		from.push_back(L'\0');  // double null terminated
++		SHFILEOPSTRUCTW op{};
++		op.wFunc = FO_DELETE;
++		op.pFrom = from.c_str();
++		op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
++		const int r = SHFileOperationW(&op);
++		return r == 0 && !op.fAnyOperationsAborted && GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES;
++	}
++
++	bool ToBackupFolder(const std::wstring& path)
++	{
++		std::error_code ec;
++		std::filesystem::path p(path);
++		auto dir = p.parent_path() / L"Deleted Saves";
++		std::filesystem::create_directories(dir, ec);
++		auto dst = dir / p.filename();
++		if (std::filesystem::exists(dst, ec)) {
++			dst = dir / (p.stem().wstring() + L"_" + std::to_wstring(GetTickCount64()) + p.extension().wstring());
++		}
++		return MoveFileExW(path.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED) != FALSE;
++	}
++
++	// true = handled (file is safe in the bin or backup folder)
++	bool Handle(const std::wstring& path)
++	{
++		if (g_inside || !IsSaveFile(path) || !InSaveMenu()) return false;
++		if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
++		g_inside = true;
++		bool ok = ToRecycleBin(path);
++		if (ok) {
++			logger::info("Sent to Recycle Bin: {}", std::filesystem::path(path).string());
++		} else if ((ok = ToBackupFolder(path))) {
++			logger::warn("Recycle Bin failed, moved to 'Deleted Saves' folder: {}", std::filesystem::path(path).string());
++		} else {
++			logger::error("Could not recycle or back up, deleting normally: {}", std::filesystem::path(path).string());
++		}
++		g_inside = false;
++		return ok;
++	}
++
++	BOOL WINAPI HookW(LPCWSTR name)
++	{
++		if (name && Handle(name)) return TRUE;
++		return g_origW(name);
++	}
++
++	BOOL WINAPI HookA(LPCSTR name)
++	{
++		if (name) {
++			int n = MultiByteToWideChar(CP_ACP, 0, name, -1, nullptr, 0);
++			if (n > 0) {
++				std::wstring w(static_cast<size_t>(n), L'\0');
++				MultiByteToWideChar(CP_ACP, 0, name, -1, w.data(), n);
++				w.resize(static_cast<size_t>(n - 1));
++				if (Handle(w)) return TRUE;
++			}
++		}
++		return g_origA(name);
++	}
++
++	bool IsSystemModule(HMODULE m)
++	{
++		wchar_t p[MAX_PATH]{}, win[MAX_PATH]{};
++		GetModuleFileNameW(m, p, MAX_PATH);
++		GetWindowsDirectoryW(win, MAX_PATH);
++		return _wcsnicmp(p, win, wcslen(win)) == 0;
++	}
++
++	int PatchModule(HMODULE mod)
++	{
++		auto base = reinterpret_cast<std::uint8_t*>(mod);
++		auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
++		if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
++		auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
++		auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
++		if (!dir.VirtualAddress) return 0;
++		int count = 0;
++		for (auto imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); imp->Name; ++imp) {
++			if (!imp->OriginalFirstThunk) continue;
++			auto names = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->OriginalFirstThunk);
++			auto funcs = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->FirstThunk);
++			for (; names->u1.AddressOfData; ++names, ++funcs) {
++				if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
++				auto ibn = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
++				const char* fn = reinterpret_cast<const char*>(ibn->Name);
++				void* repl = nullptr;
++				if (strcmp(fn, "DeleteFileW") == 0) repl = reinterpret_cast<void*>(&HookW);
++				else if (strcmp(fn, "DeleteFileA") == 0) repl = reinterpret_cast<void*>(&HookA);
++				if (!repl || reinterpret_cast<void*>(funcs->u1.Function) == repl) continue;
++				DWORD old;
++				if (VirtualProtect(&funcs->u1.Function, sizeof(void*), PAGE_READWRITE, &old)) {
++					funcs->u1.Function = reinterpret_cast<ULONG_PTR>(repl);
++					VirtualProtect(&funcs->u1.Function, sizeof(void*), old, &old);
++					++count;
++				}
++			}
++		}
++		return count;
++	}
++
++	void PatchAll(const char* when)
++	{
++		std::scoped_lock l(g_hookLock);
++		HMODULE mods[1024];
++		DWORD needed = 0;
++		if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &needed)) return;
++		int total = 0;
++		for (DWORD i = 0; i < needed / sizeof(HMODULE) && i < 1024; ++i) {
++			if (mods[i] == reinterpret_cast<HMODULE>(&__ImageBase) || IsSystemModule(mods[i])) continue;
++			int n = PatchModule(mods[i]);
++			if (n) {
++				wchar_t p[MAX_PATH]{};
++				GetModuleFileNameW(mods[i], p, MAX_PATH);
++				logger::info("  hooked {} import(s) in {}", n, std::filesystem::path(p).filename().string());
++			}
++			total += n;
++		}
++		logger::info("Patch pass ({}): {} import(s) hooked", when, total);
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "SaveRecycleBin.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
++	g_origA = reinterpret_cast<DeleteFileA_t>(GetProcAddress(k32, "DeleteFileA"));
++	g_origW = reinterpret_cast<DeleteFileW_t>(GetProcAddress(k32, "DeleteFileW"));
++	if (!g_origA || !g_origW) {
++		logger::error("DeleteFile not found, plugin disabled");
++		return true;
++	}
++	PatchAll("load");
++	SKSE::GetMessagingInterface()->RegisterListener([](SKSE::MessagingInterface::Message* m) {
++		if (m->type == SKSE::MessagingInterface::kPostPostLoad) PatchAll("post-post-load");
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) PatchAll("data loaded");
++	});
++	logger::info("Save Recycle Bin ready: saves deleted from the menu go to the Recycle Bin");
++	return true;
++}
+diff -ruN A/xmake.lua B/xmake.lua
+--- a/xmake.lua	2026-12-23 01:28:06.530803337 -0500
++++ b/xmake.lua	2026-12-23 01:28:06.531856664 -0500
+@@ -130,3 +130,18 @@
+     add_headerfiles("fbr/**.h")
+     add_includedirs("fbr", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Save Recycle Bin (saves deleted from the menu go to the Windows Recycle Bin)
++target("SaveRecycleBin")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "SaveRecycleBin",
++        author = "CorpseFarts",
++        description = "Saves deleted from the game menu go to the Windows Recycle Bin"
++    })
++
++    add_files("sr/**.cpp")
++    add_includedirs("sr", "src")
++    set_pcxxheader("src/pch.h")
++    add_syslinks("shell32", "psapi")

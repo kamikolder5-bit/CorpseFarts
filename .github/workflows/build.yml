@@ -64,6 +64,8 @@ jobs:
           mkdir -p fbr/SKSE/Plugins
           cp build/windows/x64/releasedbg/FearBodyReactions.dll fbr/SKSE/Plugins/
           cp build/windows/x64/releasedbg/FearBodyReactions.pdb fbr/SKSE/Plugins/ || true
+          mkdir -p saverecycle/SKSE/Plugins
+          cp build/windows/x64/releasedbg/SaveRecycleBin.dll saverecycle/SKSE/Plugins/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -104,3 +106,8 @@ jobs:
         with:
           name: FearBodyReactions-mod
           path: fbr/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SaveRecycleBin-mod
+          path: saverecycle/
