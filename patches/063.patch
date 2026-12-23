@@ -1,0 +1,174 @@
+diff -ruN A6/fs/main.cpp B6/fs/main.cpp
+--- a/fs/main.cpp	2026-12-23 09:49:34.249272098 -0500
++++ b/fs/main.cpp	2026-12-23 09:49:34.252523709 -0500
+@@ -48,6 +48,21 @@
+ 	std::mutex                         g_refLock;
+ 	std::unordered_set<RE::RefHandle>  g_refs;
+ 
++	// Per reference: the flame nodes found in its 3D (found once, not every tick).
++	struct FlameNode
++	{
++		RE::NiPointer<RE::NiAVObject> node;
++		int                           kind;
++		bool                          torch;
++	};
++	struct RefFlames
++	{
++		const RE::NiAVObject*  root{ nullptr };
++		std::vector<FlameNode> nodes;
++	};
++	std::unordered_map<RE::RefHandle, RefFlames> g_refFlames;
++	int g_buildBudget = 0;  // how many 3D models may be searched this tick
++
+ 	bool MayHoldFlames(RE::TESObjectREFR* ref)
+ 	{
+ 		if (!ref || ref->As<RE::Actor>()) return false;
+@@ -76,7 +91,15 @@
+ 			const RE::RefHandle h = ref->GetHandle().native_handle();
+ 			if (!h) return RE::BSEventNotifyControl::kContinue;
+ 			std::scoped_lock l(g_refLock);
+-			if (e->attached) g_refs.insert(h); else g_refs.erase(h);
++			if (e->attached) {
++				auto base = ref->GetBaseObject();
++				auto it = base ? g_baseHasFlames.find(base->GetFormID()) : g_baseHasFlames.end();
++				if (it != g_baseHasFlames.end() && !it->second && !g_always.contains(base->GetFormID())) return RE::BSEventNotifyControl::kContinue;
++				g_refs.insert(h);
++			} else {
++				g_refs.erase(h);
++				g_refFlames.erase(h);
++			}
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+ 	};
+@@ -96,13 +119,17 @@
+ 			auto ptr = RE::TESObjectREFR::LookupByHandle(h);
+ 			auto ref = ptr.get();
+ 			if (!ref || ref->IsDeleted()) { dead.push_back(h); continue; }
++			if (auto b = ref->GetBaseObject()) {
++				auto it = g_baseHasFlames.find(b->GetFormID());
++				if (it != g_baseHasFlames.end() && !it->second && !g_always.contains(b->GetFormID())) { dead.push_back(h); continue; }
++			}
+ 			if (ref->IsDisabled() || !ref->Is3DLoaded()) continue;
+ 			const float d = origin.GetDistance(ref->GetPosition());
+ 			if (d <= radius) f(ref, d);
+ 		}
+ 		if (!dead.empty()) {
+ 			std::scoped_lock l(g_refLock);
+-			for (auto h : dead) g_refs.erase(h);
++			for (auto h : dead) { g_refs.erase(h); g_refFlames.erase(h); }
+ 		}
+ 	}
+ 
+@@ -181,14 +208,27 @@
+ 
+ 		auto root = ref->Get3D();
+ 		if (!root) return;
+-		bool anyFlame = false;
+-		const size_t before = out.size();
+-		RE::BSVisit::TraverseScenegraphObjects(root, [&](RE::NiAVObject* o) {
+-			bool torch = false;
+-			const int k = Classify(o, torch);
+-			if (k < 0) return RE::BSVisit::BSVisitControl::kContinue;
+-			anyFlame = true;
+-			torch = torch || isLight;
++		const RE::RefHandle h = ref->GetHandle().native_handle();
++		auto& cache = g_refFlames[h];
++		if (cache.root != root || scanOut) {
++			if (!scanOut && g_buildBudget <= 0) return;  // search this model on a later tick
++			if (!scanOut) --g_buildBudget;
++			cache.root = root;
++			cache.nodes.clear();
++			RE::BSVisit::TraverseScenegraphObjects(root, [&](RE::NiAVObject* o) {
++				bool torch = false;
++				const int k = Classify(o, torch);
++				if (k >= 0) cache.nodes.push_back({ RE::NiPointer<RE::NiAVObject>(o), k, torch || isLight });
++				return RE::BSVisit::BSVisitControl::kContinue;
++			});
++			auto bit = g_baseHasFlames.find(bid);
++			if (bit == g_baseHasFlames.end()) g_baseHasFlames[bid] = !cache.nodes.empty();
++			else if (!cache.nodes.empty()) bit->second = true;
++		}
++		for (auto& fn : cache.nodes) {
++			auto o = fn.node.get();
++			const int k = fn.kind;
++			const bool torch = fn.torch;
+ 			auto  c = o->worldBound.center;
+ 			float r = o->worldBound.radius;
+ 			if (r < 1.0f && o->parent) {
+@@ -204,10 +244,7 @@
+ 					base->GetName(), FormLabel(base), r, dist, small ? " - too small, ignored" : "", cloud ? " - big steam cloud, ignored" : "", hidden ? " - not burning" : ""));
+ 			}
+ 			if (!hidden && !small && !cloud) out.push_back({ c, r, k, torch, bid });
+-			return RE::BSVisit::BSVisitControl::kContinue;
+-		});
+-		if (it == g_baseHasFlames.end()) g_baseHasFlames[bid] = anyFlame;
+-		(void)before;
++		}
+ 	}
+ 
+ 	bool Allowed(const Zone& z)
+@@ -299,6 +336,7 @@
+ 			}
+ 		}
+ 
++		g_buildBudget = 6;
+ 		std::vector<Zone> zones;
+ 		if (!actors.empty()) {
+ 			ForTrackedRefs(player->GetPosition(), 3000.0f, [&](RE::TESObjectREFR* ref, float) {
+@@ -412,6 +450,7 @@
+ 		if (m->type == SKSE::MessagingInterface::kPreLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
+ 			std::scoped_lock l(g_refLock);
+ 			g_refs.clear();
++			g_refFlames.clear();
+ 			g_burn.clear();
+ 		}
+ 		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
+diff -ruN A6/mf/main.cpp B6/mf/main.cpp
+--- a/mf/main.cpp	2026-12-23 09:49:34.247834527 -0500
++++ b/mf/main.cpp	2026-12-23 09:49:34.250810019 -0500
+@@ -91,7 +91,21 @@
+ 		logger::info("Called DialogueFollowerScript.DismissFollower: {}", ok);
+ 	}
+ 
+-	bool Usable() { return g_mae && g_state && !g_mae->IsDead() && !g_mae->IsDisabled(); }
++	// Her reference is only there once a game is loaded, so look it up when needed.
++	RE::Actor* FindMae()
++	{
++		if (!g_mae) {
++			auto dh = RE::TESDataHandler::GetSingleton();
++			const auto id = dh ? dh->LookupFormID(kMaeRef, kPlugin) : 0;
++			if (id) {
++				if (auto f = RE::TESForm::LookupByID(id)) g_mae = f->As<RE::Actor>();
++			}
++			if (g_mae) logger::info("Found Mae's reference");
++		}
++		return g_mae;
++	}
++
++	bool Usable() { return FindMae() && g_state && !g_mae->IsDead() && !g_mae->IsDisabled(); }
+ 
+ 	void MarkRecruited()
+ 	{
+@@ -242,7 +256,6 @@
+ 	{
+ 		if (m->type != SKSE::MessagingInterface::kDataLoaded) return;
+ 		auto dh = RE::TESDataHandler::GetSingleton();
+-		if (auto ref = dh->LookupForm<RE::TESObjectREFR>(kMaeRef, kPlugin)) g_mae = ref->As<RE::Actor>();
+ 		g_letter = dh->LookupForm<RE::TESObjectBOOK>(kLetter, kPlugin);
+ 		g_letterVampire = dh->LookupForm<RE::TESObjectBOOK>(kLetterVampire, kPlugin);
+ 		g_letterBrotherhood = dh->LookupForm<RE::TESObjectBOOK>(kLetterBrotherhood, kPlugin);
+@@ -255,11 +268,11 @@
+ 		g_vampLine = dh->LookupForm<RE::TESGlobal>(0x587A, "Dawnguard.esm");
+ 		g_dlc1vq08 = dh->LookupForm<RE::TESQuest>(0x7C25, "Dawnguard.esm");
+ 		g_followerQuest = dh->LookupForm<RE::TESQuest>(0x750BA, "Skyrim.esm");
+-		logger::info("Forms: Mae {}, letter {}, globals {}/{}, vampire line {}, DLC1VQ08 {}, DialogueFollower {}",
+-			g_mae != nullptr, g_letter != nullptr, g_state != nullptr, g_recruited != nullptr,
++		logger::info("Forms: Mae plugin {}, letter {}, globals {}/{}, vampire line {}, DLC1VQ08 {}, DialogueFollower {}",
++			dh->LookupModByName(kPlugin) != nullptr, g_letter != nullptr, g_state != nullptr, g_recruited != nullptr,
+ 			g_vampLine != nullptr, g_dlc1vq08 != nullptr, g_followerQuest != nullptr);
+ 		RegisterMenu();
+-		if (!g_mae || !g_state || !g_recruited) {
++		if (!g_state || !g_recruited) {
+ 			logger::error("ZRG_Mae.esp forms missing, Mae's Farewell is off");
+ 			return;
+ 		}
