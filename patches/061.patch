@@ -1,0 +1,201 @@
+diff -ruN A4/mf/main.cpp B4/mf/main.cpp
+--- a/mf/main.cpp	2026-12-23 08:37:58.453804583 -0500
++++ b/mf/main.cpp	2026-12-23 08:37:58.455385560 -0500
+@@ -1,8 +1,10 @@
+ // Mae's Farewell (ZRG_Mae.esp)
+-//  - Dawnguard finished on the Dawnguard side: Mae stays for good.
+-//  - Player sides with the vampires: Mae leaves without a word at the next loading screen.
+-//  - Player reaches level 30 before finishing Dawnguard: Mae goes home to Daggerfall the next
+-//    time the player sleeps, and leaves a letter.
++//  - Dawnguard finished on the Dawnguard side AND the Dark Brotherhood destroyed: Mae stays for good.
++//  - Level 30 without finishing Dawnguard, or level 25 after Dawnguard without destroying the
++//    Dark Brotherhood: she goes home the next time the player sleeps (letter).
++//  - Player sides with the vampires, joins the Dark Brotherhood or the Thieves Guild: she leaves
++//    at the next loading screen (a letter for each).
++//  She takes everything she carried with her.
+ // Can be turned off in the SKSE Menu Framework menu or MaeFarewell.ini.
+ #ifndef NOMINMAX
+ #	define NOMINMAX
+@@ -19,16 +21,26 @@
+ 	constexpr const char* kIni = "Data/SKSE/Plugins/MaeFarewell.ini";
+ 	constexpr RE::FormID  kMaeRef = 0x803;
+ 	constexpr RE::FormID  kLetter = 0xA15;
+-	constexpr RE::FormID  kState = 0xA16;      // 0 pending, 1 went home, 2 left (vampires), 3 stays
++	constexpr RE::FormID  kState = 0xA16;      // see State
+ 	constexpr RE::FormID  kRecruited = 0xA17;
+-	constexpr std::uint16_t kLevel = 30;
++	constexpr RE::FormID  kLetterVampire = 0xA18;
++	constexpr RE::FormID  kLetterBrotherhood = 0xA19;
++	constexpr RE::FormID  kLetterThieves = 0xA1A;
++	constexpr std::uint16_t kLevelNoDawnguard = 30;
++	constexpr std::uint16_t kLevelNoBrotherhood = 25;
+ 
+-	enum State : int { kPending = 0, kWentHome = 1, kLeftVampires = 2, kStays = 3 };
++	enum State : int { kPending = 0, kWentHome = 1, kLeftVampires = 2, kStays = 3, kLeftBrotherhood = 4, kLeftThieves = 5 };
+ 
+ 	std::atomic<bool> g_enabled{ true };
+ 
+ 	RE::Actor*         g_mae{ nullptr };
+ 	RE::TESObjectBOOK* g_letter{ nullptr };
++	RE::TESObjectBOOK* g_letterVampire{ nullptr };
++	RE::TESObjectBOOK* g_letterBrotherhood{ nullptr };
++	RE::TESObjectBOOK* g_letterThieves{ nullptr };
++	RE::TESQuest*      g_dbDestroy{ nullptr };
++	RE::TESFaction*    g_dbFaction{ nullptr };
++	RE::TESFaction*    g_tgFaction{ nullptr };
+ 	RE::TESGlobal*     g_state{ nullptr };
+ 	RE::TESGlobal*     g_recruited{ nullptr };
+ 	RE::TESGlobal*     g_vampLine{ nullptr };
+@@ -89,35 +101,35 @@
+ 		}
+ 	}
+ 
+-	bool DawnguardDoneForDawnguard()
++	bool DawnguardDone()
+ 	{
+ 		return g_dlc1vq08 && g_dlc1vq08->IsCompleted() && g_vampLine && g_vampLine->value < 1.0f;
+ 	}
++	bool BrotherhoodDestroyed() { return g_dbDestroy && g_dbDestroy->IsCompleted(); }
+ 	bool SidedWithVampires() { return g_vampLine && g_vampLine->value >= 1.0f; }
++	bool InFaction(RE::TESFaction* f)
++	{
++		auto player = RE::PlayerCharacter::GetSingleton();
++		return f && player && player->IsInFaction(f);
++	}
+ 
+-	// Mae leaves: off duty, gear back to the player, gone a moment later.
+-	void Leave(bool a_letter)
++	// Mae leaves with everything she carried, a letter shows up, and she is gone a moment later.
++	void Leave(int a_state)
+ 	{
+ 		auto player = RE::PlayerCharacter::GetSingleton();
+ 		if (!player || !g_mae) return;
+-		SetState(a_letter ? kWentHome : kLeftVampires);
+-		logger::info(a_letter ? "Mae is going home to Daggerfall" : "Mae is leaving: the player sided with the vampires");
++		SetState(a_state);
++		RE::TESObjectBOOK* letter = g_letter;
++		const char* why = "level reached, going home to Daggerfall";
++		if (a_state == kLeftVampires) { letter = g_letterVampire; why = "the player sided with the vampires"; }
++		if (a_state == kLeftBrotherhood) { letter = g_letterBrotherhood; why = "the player joined the Dark Brotherhood"; }
++		if (a_state == kLeftThieves) { letter = g_letterThieves; why = "the player joined the Thieves Guild"; }
++		logger::info("Mae is leaving: {}", why);
+ 
+ 		if (InFollowerAlias()) DismissViaVanilla();
+ 
+-		int moved = 0;
+-		auto inv = g_mae->GetInventory();
+-		for (auto& [obj, data] : inv) {
+-			if (!obj || data.first <= 0 || obj->Is(RE::FormType::LeveledItem)) continue;
+-			g_mae->RemoveItem(obj, data.first, RE::ITEM_REMOVE_REASON::kStoreInContainer, nullptr, player);
+-			++moved;
+-		}
+-		logger::info("Moved {} item stacks to the player", moved);
+-
+-		if (a_letter) {
+-			if (g_letter) player->AddObjectToContainer(g_letter, nullptr, 1, nullptr);
+-			RE::DebugNotification("You find a letter from Mae among your things.");
+-		}
++		if (letter) player->AddObjectToContainer(letter, nullptr, 1, nullptr);
++		RE::DebugNotification("You find a letter from Mae among your things.");
+ 
+ 		std::thread([] {
+ 			std::this_thread::sleep_for(3s);
+@@ -127,18 +139,20 @@
+ 		}).detach();
+ 	}
+ 
+-	// Checked often: Dawnguard side done -> she stays. Returns true if her fate is settled.
++	// Returns true if her fate is settled (already decided, or she stays now).
+ 	bool SettleStay()
+ 	{
+ 		if (GetState() != kPending) return true;
+-		if (DawnguardDoneForDawnguard()) {
++		if (DawnguardDone() && BrotherhoodDestroyed()) {
+ 			SetState(kStays);
+-			logger::info("Dawnguard finished on the Dawnguard side: Mae stays for good");
++			logger::info("Dawnguard finished on the Dawnguard side and the Dark Brotherhood destroyed: Mae stays for good");
+ 			return true;
+ 		}
+ 		return false;
+ 	}
+ 
++	bool Recruited() { return g_recruited && g_recruited->value >= 1.0f; }
++
+ 	struct SleepSink : RE::BSTEventSink<RE::TESSleepStopEvent>
+ 	{
+ 		RE::BSEventNotifyControl ProcessEvent(const RE::TESSleepStopEvent*, RE::BSTEventSource<RE::TESSleepStopEvent>*) override
+@@ -147,11 +161,14 @@
+ 				if (!Usable()) return;
+ 				MarkRecruited();
+ 				if (SettleStay() || !g_enabled) return;
+-				if (SidedWithVampires()) return;  // handled at the next loading screen
++				if (!Recruited()) return;
++				if (SidedWithVampires() || InFaction(g_dbFaction) || InFaction(g_tgFaction)) return;  // loading screen
+ 				auto player = RE::PlayerCharacter::GetSingleton();
+ 				int lvl = player ? player->GetLevel() : 0;
+-				logger::info("Slept: level {}, recruited {}", lvl, g_recruited && g_recruited->value >= 1.0f);
+-				if (g_recruited && g_recruited->value >= 1.0f && lvl >= kLevel) Leave(true);
++				bool dg = DawnguardDone();
++				logger::info("Slept: level {}, Dawnguard done {}, Brotherhood destroyed {}", lvl, dg, BrotherhoodDestroyed());
++				if ((!dg && lvl >= kLevelNoDawnguard) || (dg && !BrotherhoodDestroyed() && lvl >= kLevelNoBrotherhood))
++					Leave(kWentHome);
+ 			});
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+@@ -167,7 +184,10 @@
+ 				if (!Usable()) return;
+ 				MarkRecruited();
+ 				if (SettleStay() || !g_enabled) return;
+-				if (SidedWithVampires() && g_recruited && g_recruited->value >= 1.0f) Leave(false);
++				if (!Recruited()) return;
++				if (SidedWithVampires()) Leave(kLeftVampires);
++				else if (InFaction(g_dbFaction)) Leave(kLeftBrotherhood);
++				else if (InFaction(g_tgFaction)) Leave(kLeftThieves);
+ 			});
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
+@@ -180,7 +200,9 @@
+ 		switch (GetState()) {
+ 		case kWentHome: return "She went home to Daggerfall";
+ 		case kLeftVampires: return "She left (you sided with the vampires)";
+-		case kStays: return "She stays for good (Dawnguard finished on the Dawnguard side)";
++		case kLeftBrotherhood: return "She left (you joined the Dark Brotherhood)";
++		case kLeftThieves: return "She left (you joined the Thieves Guild)";
++		case kStays: return "She stays for good";
+ 		default: return "Undecided";
+ 		}
+ 	}
+@@ -189,12 +211,16 @@
+ 	{
+ 		bool v = g_enabled.load();
+ 		if (ImGui::Checkbox("Mae can leave##en", &v)) { g_enabled = v; SaveIni(); }
+-		ImGui::TextDisabled("Finish Dawnguard on the Dawnguard side and she stays for good.");
+-		ImGui::TextDisabled("Side with the vampires and she leaves at the next loading screen.");
+-		ImGui::TextDisabled("Reach level 30 before finishing Dawnguard and she goes home the next time you sleep.");
++		ImGui::TextDisabled("She stays for good: finish Dawnguard on the Dawnguard side AND destroy the Dark Brotherhood.");
++		ImGui::TextDisabled("She goes home (next sleep): level 30 without Dawnguard, or level 25 after Dawnguard");
++		ImGui::TextDisabled("  without destroying the Dark Brotherhood.");
++		ImGui::TextDisabled("She leaves (next loading screen): vampires, Dark Brotherhood or Thieves Guild.");
++		ImGui::TextDisabled("She takes everything she carries with her.");
+ 		ImGui::Separator();
+ 		ImGui::Text("Status: %s", StateText());
+-		ImGui::Text("Recruited at least once: %s", g_recruited && g_recruited->value >= 1.0f ? "yes" : "no");
++		ImGui::Text("Recruited at least once: %s", Recruited() ? "yes" : "no");
++		ImGui::Text("Dawnguard done (Dawnguard side): %s", DawnguardDone() ? "yes" : "no");
++		ImGui::Text("Dark Brotherhood destroyed: %s", BrotherhoodDestroyed() ? "yes" : "no");
+ 	}
+ 
+ 	void RegisterMenu()
+@@ -214,6 +240,12 @@
+ 		auto dh = RE::TESDataHandler::GetSingleton();
+ 		if (auto ref = dh->LookupForm<RE::TESObjectREFR>(kMaeRef, kPlugin)) g_mae = ref->As<RE::Actor>();
+ 		g_letter = dh->LookupForm<RE::TESObjectBOOK>(kLetter, kPlugin);
++		g_letterVampire = dh->LookupForm<RE::TESObjectBOOK>(kLetterVampire, kPlugin);
++		g_letterBrotherhood = dh->LookupForm<RE::TESObjectBOOK>(kLetterBrotherhood, kPlugin);
++		g_letterThieves = dh->LookupForm<RE::TESObjectBOOK>(kLetterThieves, kPlugin);
++		g_dbDestroy = dh->LookupForm<RE::TESQuest>(0x934FB, "Skyrim.esm");
++		g_dbFaction = dh->LookupForm<RE::TESFaction>(0x1BDB3, "Skyrim.esm");
++		g_tgFaction = dh->LookupForm<RE::TESFaction>(0x29DA9, "Skyrim.esm");
+ 		g_state = dh->LookupForm<RE::TESGlobal>(kState, kPlugin);
+ 		g_recruited = dh->LookupForm<RE::TESGlobal>(kRecruited, kPlugin);
+ 		g_vampLine = dh->LookupForm<RE::TESGlobal>(0x587A, "Dawnguard.esm");
