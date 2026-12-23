@@ -1,6 +1,6 @@
 diff -ruN A/fs/Menu.cpp B/fs/Menu.cpp
 --- a/fs/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/fs/Menu.cpp	2026-12-23 04:42:01.246868553 -0500
++++ b/fs/Menu.cpp	2026-12-23 06:02:05.404976543 -0500
 @@ -0,0 +1,94 @@
 +// Fire and Steam Hurt menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
 +#ifndef NOMINMAX
@@ -98,7 +98,7 @@ diff -ruN A/fs/Menu.cpp B/fs/Menu.cpp
 +}
 diff -ruN A/fs/Settings.h B/fs/Settings.h
 --- a/fs/Settings.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/fs/Settings.h	2026-12-23 04:42:01.246919497 -0500
++++ b/fs/Settings.h	2026-12-23 06:02:05.405052183 -0500
 @@ -0,0 +1,43 @@
 +#pragma once
 +// Fire and Steam Hurt: settings (FireAndSteamHurt.ini) and what the menu shows.
@@ -145,8 +145,8 @@ diff -ruN A/fs/Settings.h B/fs/Settings.h
 +}
 diff -ruN A/fs/main.cpp B/fs/main.cpp
 --- a/fs/main.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/fs/main.cpp	2026-12-23 04:42:01.246930059 -0500
-@@ -0,0 +1,446 @@
++++ b/fs/main.cpp	2026-12-23 06:02:05.405107026 -0500
+@@ -0,0 +1,511 @@
 +// Fire and Steam Hurt: standing in real flames or steam hurts. Fires are found by looking
 +// for the flames in the 3D model, so any campfire, brazier or torch from any mod works,
 +// and a fire that was put out (rain, water) has no flames and stops hurting.
@@ -191,6 +191,69 @@ diff -ruN A/fs/main.cpp B/fs/main.cpp
 +	RE::TESEffectShader*                  g_steamShader = nullptr;
 +
 +	constexpr float kTickMs = 250.0f;
++
++	// Refs that could hold flames, kept from cell attach/detach events. Walking the cells' reference
++	// lists every tick is not safe while a cell is loading, so we never do that.
++	std::mutex                         g_refLock;
++	std::unordered_set<RE::RefHandle>  g_refs;
++
++	bool MayHoldFlames(RE::TESObjectREFR* ref)
++	{
++		if (!ref || ref->As<RE::Actor>()) return false;
++		auto base = ref->GetBaseObject();
++		if (!base) return false;
++		switch (base->GetFormType()) {
++		case RE::FormType::Static:
++		case RE::FormType::MovableStatic:
++		case RE::FormType::Activator:
++		case RE::FormType::Light:
++		case RE::FormType::Furniture:
++		case RE::FormType::Misc:
++			return true;
++		default:
++			return false;
++		}
++	}
++
++	struct AttachSink : RE::BSTEventSink<RE::TESCellAttachDetachEvent>
++	{
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESCellAttachDetachEvent* e, RE::BSTEventSource<RE::TESCellAttachDetachEvent>*) override
++		{
++			if (!e || !e->reference) return RE::BSEventNotifyControl::kContinue;
++			auto ref = e->reference.get();
++			if (!MayHoldFlames(ref)) return RE::BSEventNotifyControl::kContinue;
++			const RE::RefHandle h = ref->GetHandle().native_handle();
++			if (!h) return RE::BSEventNotifyControl::kContinue;
++			std::scoped_lock l(g_refLock);
++			if (e->attached) g_refs.insert(h); else g_refs.erase(h);
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++	AttachSink g_attachSink;
++
++	// Calls f(ref, distanceToOrigin) for tracked refs within radius of origin.
++	template <class F>
++	void ForTrackedRefs(const RE::NiPoint3& origin, float radius, F&& f)
++	{
++		std::vector<RE::RefHandle> hs;
++		{
++			std::scoped_lock l(g_refLock);
++			hs.assign(g_refs.begin(), g_refs.end());
++		}
++		std::vector<RE::RefHandle> dead;
++		for (auto h : hs) {
++			auto ptr = RE::TESObjectREFR::LookupByHandle(h);
++			auto ref = ptr.get();
++			if (!ref || ref->IsDeleted()) { dead.push_back(h); continue; }
++			if (ref->IsDisabled() || !ref->Is3DLoaded()) continue;
++			const float d = origin.GetDistance(ref->GetPosition());
++			if (d <= radius) f(ref, d);
++		}
++		if (!dead.empty()) {
++			std::scoped_lock l(g_refLock);
++			for (auto h : dead) g_refs.erase(h);
++		}
++	}
 +
 +	std::string Lower(std::string_view s)
 +	{
@@ -340,15 +403,13 @@ diff -ruN A/fs/main.cpp B/fs/main.cpp
 +		std::vector<std::pair<float, std::string>> near;
 +		if (player && tes) {
 +			const auto pp = player->GetPosition();
-+			tes->ForEachReferenceInRange(player, 1500.0f, [&](RE::TESObjectREFR* ref) {
-+				if (!ref || ref == player || ref->IsDisabled() || ref->IsDeleted() || ref->As<RE::Actor>()) return RE::BSContainer::ForEachResult::kContinue;
-+				const float d = pp.GetDistance(ref->GetPosition());
++			(void)tes;
++			ForTrackedRefs(pp, 1500.0f, [&](RE::TESObjectREFR* ref, float d) {
 +				const size_t n = lines.size();
 +				CollectZones(ref, dummy, &lines, d);
 +				if (lines.size() == n && d < 400.0f) {
 +					if (auto b = ref->GetBaseObject()) near.push_back({ d, std::format("{} ({}) {:.0f} away", b->GetName(), FormLabel(b), d) });
 +				}
-+				return RE::BSContainer::ForEachResult::kContinue;
 +			});
 +		}
 +		std::ranges::sort(near);
@@ -369,7 +430,7 @@ diff -ruN A/fs/main.cpp B/fs/main.cpp
 +		if (FS::scanRequest.exchange(false)) DoScan();
 +		if (!FS::enabled) return;
 +		auto ui = RE::UI::GetSingleton();
-+		if (!ui || ui->GameIsPaused()) return;
++		if (!ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME)) return;
 +		auto player = RE::PlayerCharacter::GetSingleton();
 +		auto tes = RE::TES::GetSingleton();
 +		if (!player || !tes || !player->Is3DLoaded()) return;
@@ -389,14 +450,12 @@ diff -ruN A/fs/main.cpp B/fs/main.cpp
 +
 +		std::vector<Zone> zones;
 +		if (!actors.empty()) {
-+			tes->ForEachReferenceInRange(player, 3000.0f, [&](RE::TESObjectREFR* ref) {
-+				if (!ref || ref->IsDisabled() || ref->IsDeleted() || !ref->Is3DLoaded() || ref->As<RE::Actor>()) return RE::BSContainer::ForEachResult::kContinue;
++			ForTrackedRefs(player->GetPosition(), 3000.0f, [&](RE::TESObjectREFR* ref, float) {
 +				const auto rp = ref->GetPosition();
 +				float best = 1e9f;
 +				for (auto a : actors) best = std::min(best, rp.GetDistance(a->GetPosition()));
-+				if (best > 900.0f) return RE::BSContainer::ForEachResult::kContinue;
++				if (best > 900.0f) return;
 +				CollectZones(ref, zones, nullptr, best);
-+				return RE::BSContainer::ForEachResult::kContinue;
 +			});
 +		}
 +
@@ -499,10 +558,16 @@ diff -ruN A/fs/main.cpp B/fs/main.cpp
 +
 +	void OnMessage(SKSE::MessagingInterface::Message* m)
 +	{
++		if (m->type == SKSE::MessagingInterface::kPreLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
++			std::scoped_lock l(g_refLock);
++			g_refs.clear();
++			g_burn.clear();
++		}
 +		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
 +			g_fireShader = RE::TESForm::LookupByID<RE::TESEffectShader>(0x0001B212);
 +			g_steamShader = RE::TESForm::LookupByID<RE::TESEffectShader>(0x0010FDF9);
 +			ResolveExceptions();
++			if (auto src = RE::ScriptEventSourceHolder::GetSingleton()) src->AddEventSink<RE::TESCellAttachDetachEvent>(&g_attachSink);
 +			FS::RegisterMenu();
 +			StartTimer();
 +			logger::info("Ready (fire shader {}, steam shader {})", g_fireShader != nullptr, g_steamShader != nullptr);
