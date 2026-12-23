@@ -1,0 +1,187 @@
+diff -ruN A7/fs/Menu.cpp B7/fs/Menu.cpp
+--- a/fs/Menu.cpp	2026-12-23 10:21:39.378102135 -0500
++++ b/fs/Menu.cpp	2026-12-23 10:21:39.379664379 -0500
+@@ -33,9 +33,9 @@
+ 		ImGui::TextDisabled("Flames are found in the 3D model: any fire from any mod works,");
+ 		ImGui::TextDisabled("and a fire that was put out (rain, water) stops hurting.");
+ 		ImGui::SeparatorText("What hurts");
+-		Check(FS::fireOn, "Fire (campfires, braziers, fireplaces)##fi");
+-		Check(FS::torchesOn, "Torches and sconces##to");
+-		Check(FS::steamOn, "Steam (vents, sulfur cracks, dwemer pipes)##st");
++		Check(FS::fireOn, "Campfires and braziers (giant campfires too)##fi");
++		ImGui::TextDisabled("Only campfires and braziers are watched. When no fire is near,");
++		ImGui::TextDisabled("the mod checks only every few seconds, so it stays light.");
+ 		ImGui::SeparatorText("Who gets hurt");
+ 		Check(FS::playerOn, "You##pl");
+ 		Check(FS::followersOn, "Followers##fo");
+diff -ruN A7/fs/main.cpp B7/fs/main.cpp
+--- a/fs/main.cpp	2026-12-23 10:21:39.376451781 -0500
++++ b/fs/main.cpp	2026-12-23 10:21:39.379637006 -0500
+@@ -41,7 +41,8 @@
+ 	RE::TESEffectShader*                  g_fireShader = nullptr;
+ 	RE::TESEffectShader*                  g_steamShader = nullptr;
+ 
+-	constexpr float kTickMs = 250.0f;
++	float g_dtMs = 250.0f;          // time since the last check (capped)
++	int   g_nextMs = 3000;          // when to check again: rarely when no fire is near
+ 
+ 	// Refs that could hold flames, kept from cell attach/detach events. Walking the cells' reference
+ 	// lists every tick is not safe while a cell is loading, so we never do that.
+@@ -63,22 +64,46 @@
+ 	std::unordered_map<RE::RefHandle, RefFlames> g_refFlames;
+ 	int g_buildBudget = 0;  // how many 3D models may be searched this tick
+ 
++	// Built once at game start: base objects whose model is a campfire or a brazier
++	// (giant campfires included). Nothing else is ever looked at.
++	std::unordered_set<RE::FormID> g_fireBases;
++
++	bool IsFireModel(std::string m)
++	{
++		for (auto& ch : m) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
++		if (m.find("off") != std::string::npos || m.find("unlit") != std::string::npos) return false;  // put out versions
++		return m.find("campfire") != std::string::npos || m.find("brazier") != std::string::npos || m.find("firepit") != std::string::npos;
++	}
++
++	template <class T>
++	void AddFireBases(RE::TESDataHandler* dh)
++	{
++		for (auto f : dh->GetFormArray<T>()) {
++			if (!f) continue;
++			auto model = f->GetModel();
++			if (model && *model && IsFireModel(model)) g_fireBases.insert(f->GetFormID());
++		}
++	}
++
++	void BuildFireBases()
++	{
++		auto dh = RE::TESDataHandler::GetSingleton();
++		if (!dh) return;
++		g_fireBases.clear();
++		AddFireBases<RE::TESObjectACTI>(dh);
++		AddFireBases<RE::TESObjectSTAT>(dh);
++		AddFireBases<RE::BGSMovableStatic>(dh);
++		AddFireBases<RE::TESFurniture>(dh);
++		AddFireBases<RE::TESObjectLIGH>(dh);
++		logger::info("Campfires and braziers found: {} base objects", g_fireBases.size());
++	}
++
+ 	bool MayHoldFlames(RE::TESObjectREFR* ref)
+ 	{
+ 		if (!ref || ref->As<RE::Actor>()) return false;
+ 		auto base = ref->GetBaseObject();
+ 		if (!base) return false;
+-		switch (base->GetFormType()) {
+-		case RE::FormType::Static:
+-		case RE::FormType::MovableStatic:
+-		case RE::FormType::Activator:
+-		case RE::FormType::Light:
+-		case RE::FormType::Furniture:
+-		case RE::FormType::Misc:
+-			return true;
+-		default:
+-			return false;
+-		}
++		return g_fireBases.contains(base->GetFormID()) || g_always.contains(base->GetFormID());
+ 	}
+ 
+ 	struct AttachSink : RE::BSTEventSink<RE::TESCellAttachDetachEvent>
+@@ -249,10 +274,8 @@
+ 
+ 	bool Allowed(const Zone& z)
+ 	{
+-		if (z.kind == kSteam) return FS::steamOn;
+-		if (!FS::fireOn) return false;
+-		if (z.torch && !FS::torchesOn) return false;
+-		return true;
++		if (z.kind == kSteam) return false;  // only campfires and braziers
++		return FS::fireOn.load();
+ 	}
+ 
+ 	bool Eligible(RE::Actor* a, RE::PlayerCharacter* player)
+@@ -275,7 +298,7 @@
+ 	void Shader(RE::Actor* a, Burn& b, int kind)
+ 	{
+ 		if (!FS::burnVisual) return;
+-		b.shaderMs -= kTickMs;
++		b.shaderMs -= g_dtMs;
+ 		if (b.shaderMs > 0) return;
+ 		auto sh = kind == kSteam ? g_steamShader : g_fireShader;
+ 		if (sh) a->ApplyEffectShader(sh, 2.0f);
+@@ -316,6 +339,7 @@
+ 	void Tick()
+ 	{
+ 		if (FS::scanRequest.exchange(false)) DoScan();
++		g_nextMs = 3000;  // default: nothing near, check again in a few seconds
+ 		if (!FS::enabled) return;
+ 		auto ui = RE::UI::GetSingleton();
+ 		if (!ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) || ui->IsMenuOpen(RE::MainMenu::MENU_NAME)) return;
+@@ -338,15 +362,23 @@
+ 
+ 		g_buildBudget = 6;
+ 		std::vector<Zone> zones;
++		float nearest = 1e9f;
+ 		if (!actors.empty()) {
+ 			ForTrackedRefs(player->GetPosition(), 3000.0f, [&](RE::TESObjectREFR* ref, float) {
+ 				const auto rp = ref->GetPosition();
+ 				float best = 1e9f;
+ 				for (auto a : actors) best = std::min(best, rp.GetDistance(a->GetPosition()));
++				nearest = std::min(nearest, best);
+ 				if (best > 900.0f) return;
+ 				CollectZones(ref, zones, nullptr, best);
+ 			});
+ 		}
++		// check often only when someone is close to a fire
++		if (nearest < 400.0f) g_nextMs = 250;
++		else if (nearest < 1200.0f) g_nextMs = 750;
++		for (auto& [id, b] : g_burn) {
++			if (b.afterMs > 0.0f || b.contactMs > 0.0f) g_nextMs = 250;
++		}
+ 
+ 		const float shrink = static_cast<float>(FS::zonePct.load()) / 100.0f;
+ 		std::unordered_set<RE::FormID> touched;
+@@ -370,9 +402,9 @@
+ 			auto& b = g_burn[a->GetFormID()];
+ 			touched.insert(a->GetFormID());
+ 			if (dps > 0.0f) {
+-				b.contactMs += kTickMs;
++				b.contactMs += g_dtMs;
+ 				if (b.contactMs >= static_cast<float>(FS::graceMs.load())) {
+-					ApplyDamage(a, dps, kind, kTickMs);
++					ApplyDamage(a, dps, kind, g_dtMs);
+ 					Shader(a, b, kind);
+ 					b.afterMs = static_cast<float>(FS::afterburnMs.load());
+ 					b.afterDps = dps * 0.5f;
+@@ -386,8 +418,8 @@
+ 				b.contactMs = 0.0f;
+ 				b.told = false;
+ 				if (b.afterMs > 0.0f) {
+-					b.afterMs -= kTickMs;
+-					ApplyDamage(a, b.afterDps, b.afterKind, kTickMs);
++					b.afterMs -= g_dtMs;
++					ApplyDamage(a, b.afterDps, b.afterKind, g_dtMs);
+ 					Shader(a, b, b.afterKind);
+ 				} else {
+ 					b.shaderMs = 0.0f;
+@@ -404,8 +436,13 @@
+ 	void StartTimer()
+ 	{
+ 		std::thread([]() {
++			auto last = std::chrono::steady_clock::now();
+ 			for (;;) {
+-				std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(kTickMs)));
++				std::this_thread::sleep_for(std::chrono::milliseconds(g_nextMs));
++				const auto now = std::chrono::steady_clock::now();
++				const float elapsed = std::chrono::duration<float, std::milli>(now - last).count();
++				last = now;
++				g_dtMs = std::clamp(elapsed, 50.0f, 500.0f);
+ 				if (auto task = SKSE::GetTaskInterface()) task->AddTask([]() { Tick(); });
+ 			}
+ 		}).detach();
+@@ -457,6 +494,7 @@
+ 			g_fireShader = RE::TESForm::LookupByID<RE::TESEffectShader>(0x0001B212);
+ 			g_steamShader = RE::TESForm::LookupByID<RE::TESEffectShader>(0x0010FDF9);
+ 			ResolveExceptions();
++			BuildFireBases();
+ 			if (auto src = RE::ScriptEventSourceHolder::GetSingleton()) src->AddEventSink<RE::TESCellAttachDetachEvent>(&g_attachSink);
+ 			FS::RegisterMenu();
+ 			StartTimer();
