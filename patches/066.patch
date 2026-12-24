@@ -1,6 +1,6 @@
 diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
---- a/lc/Menu.cpp	2026-12-24 03:20:16.591349521 -0500
-+++ b/lc/Menu.cpp	2026-12-24 03:20:16.592543469 -0500
+--- a/lc/Menu.cpp	2026-12-24 03:32:33.855918704 -0500
++++ b/lc/Menu.cpp	2026-12-24 03:32:33.857145476 -0500
 @@ -6,6 +6,7 @@
  
  #include "Settings.h"
@@ -120,9 +120,60 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		Slider("Insult##c6", LC::cdInsultH, 0, 72, "%d hours");
  		Slider("Called a dog / mocked looks##c7", LC::cdMockLooksH, 0, 72, "%d hours");
  		Slider("Hits close together count once##c8", LC::hitMergeSec, 0, 60, "%d s (real)");
+@@ -330,6 +401,42 @@
+ 		if (s.soiled && ImGui::Button("Clean her now")) LC::CleanNow();
+ 	}
+ 
++	// ---- Quests
++	void __stdcall RenderQuests()
++	{
++		ImGui::SeparatorText("A Way Home");
++		if (LC::LoonaGone()) {
++			ImGui::TextColored(ImVec4(1, 0.5f, 0.3f, 1), "Loona went home through the burning door. She is gone.");
++			return;
++		}
++		const int st = LC::WayHomeStage();
++		static const std::pair<int, const char*> kStages[] = {
++			{ 0, "Not started" }, { 5, "She smelled sulfur (waiting for your answer)" }, { 10, "Following her nose" },
++			{ 20, "Found Vorhenn's notes" }, { 30, "Looking for Vorhenn's lair" }, { 35, "Vorhenn's lair: kill him" },
++			{ 40, "At the burning door: decide" }, { 50, "Done: she stayed with you" }, { 60, "Done: she went home" }
++		};
++		const char* text = "?";
++		for (auto& [k, v] : kStages) {
++			if (k == st) text = v;
++		}
++		ImGui::Text("State: %s", text);
++		const auto where = LC::WayHomeWhere();
++		if (!where.empty() && st > 0 && st < 50) {
++			ImGui::Text("Place: %s", where.c_str());
++		}
++		if (st == 0) {
++			Check(LC::whOn, "Enable the quest##wh");
++			Slider("Min affinity##wha", LC::whMinAff, 0, 100);
++			Slider("Min player level##whl", LC::whMinLvl, 1, 60);
++			Slider("Days with her##whd", LC::whMinDays, 0, 30, "%d in-game days");
++			ImGui::TextDisabled("Starts when you wake up, if she's following you in her hellhound form.");
++			if (ImGui::Button("Start it now##whs")) {
++				LC::StartWayHomeNow();
++			}
++			ImGui::TextDisabled("Ignores the conditions. Close the menu after pressing it.");
++		}
++	}
++
+ 	// ---- SkyrimNet
+ 	void __stdcall RenderSkyrimNet()
+ 	{
+@@ -376,6 +483,7 @@
+ 		SKSEMenuFramework::AddSectionItem("Cooldowns & Limits", RenderLimits);
+ 		SKSEMenuFramework::AddSectionItem("Needs (PNO)", RenderNeeds);
+ 		SKSEMenuFramework::AddSectionItem("Farts", RenderFarts);
++		SKSEMenuFramework::AddSectionItem("Quests", RenderQuests);
+ 		SKSEMenuFramework::AddSectionItem("SkyrimNet", RenderSkyrimNet);
+ 		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
+ 		logger::info("Menu registered");
 diff -ruN pa/lc/Settings.h pb/lc/Settings.h
---- a/lc/Settings.h	2026-12-24 03:20:16.591396775 -0500
-+++ b/lc/Settings.h	2026-12-24 03:20:16.592689175 -0500
+--- a/lc/Settings.h	2026-12-24 03:32:33.855954155 -0500
++++ b/lc/Settings.h	2026-12-24 03:32:33.857237113 -0500
 @@ -3,6 +3,7 @@
  
  // Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
@@ -148,7 +199,7 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
  	inline std::atomic<int>  cdFartOrderH{ 2 };
  	inline std::atomic<bool> fartOrderAccident{ true };  // a long one can come out and soil her
  	inline std::atomic<int>  fartOrderAccPct{ 10 };
-@@ -59,6 +60,27 @@
+@@ -59,6 +60,37 @@
  	inline std::atomic<int>  rndAccPct{ 3 };
  	inline std::atomic<int>  autoCleanHours{ 4 };        // 0 = never on her own
  
@@ -170,13 +221,23 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
 +	inline std::atomic<int>  drunkLevel{ 1 };  // 0 first drink, 1 drunk (stumbling), 2 passed out
 +	inline std::atomic<bool> drunkRevert{ true };
 +
++	// ---- Quest "A Way Home"
++	inline std::atomic<bool> whOn{ true };
++	inline std::atomic<int>  whMinAff{ 30 };
++	inline std::atomic<int>  whMinLvl{ 12 };
++	inline std::atomic<int>  whMinDays{ 3 };
++	int         WayHomeStage();
++	bool        LoonaGone();
++	std::string WayHomeWhere();
++	void        StartWayHomeNow();
++
 +	// ---- Voiced follower dialogue (her esp's voice pack)
 +	inline std::atomic<bool> voiceOn{ true };
 +
  	// ---- SkyrimNet
  	inline std::atomic<bool> skyrimNet{ true };
  	inline std::atomic<bool> skyrimNetActions{ true };
-@@ -122,6 +144,10 @@
+@@ -122,6 +154,10 @@
  		int   gainedToday = 0;
  		int   lostToday = 0;
  		bool  fbrFound = false, soiled = false;
@@ -188,8 +249,8 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
  		float hoursLeftFart = 0;
  		float hoursLeftCompliment = 0, hoursLeftFood = 0, hoursLeftWeapon = 0, hoursLeftInsult = 0, hoursLeftMock = 0, hoursLeftNeeds = 0;
 diff -ruN pa/lc/main.cpp pb/lc/main.cpp
---- a/lc/main.cpp	2026-12-24 03:20:16.591188997 -0500
-+++ b/lc/main.cpp	2026-12-24 03:20:16.592702349 -0500
+--- a/lc/main.cpp	2026-12-24 03:32:33.855796966 -0500
++++ b/lc/main.cpp	2026-12-24 03:32:33.857310153 -0500
 @@ -12,6 +12,20 @@
  
  #include "Settings.h"
@@ -211,12 +272,29 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  namespace logger = SKSE::log;
  using namespace std::chrono_literals;
  
-@@ -27,7 +41,21 @@
+@@ -27,7 +41,38 @@
  	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
  	constexpr RE::FormID kPNOConfigQuest = 0x87C;
  	constexpr std::uint32_t kSaveID = 'LOON';
 -	constexpr std::uint32_t kSaveVersion = 7;
-+	constexpr std::uint32_t kSaveVersion = 8;
++	constexpr std::uint32_t kSaveVersion = 9;
++	// quest "A Way Home"
++	constexpr RE::FormID kWHQuest = 0x8A8;
++	constexpr RE::FormID kWHVorhenn = 0x8A9;
++	constexpr RE::FormID kWHNote = 0x8AA;
++	constexpr RE::FormID kWHPortal = 0x8AB;
++	constexpr RE::FormID kWHHellbound = 0x8AC;
++	constexpr RE::FormID kWHCanAsk = 0x8AD;
++	constexpr RE::FormID kWHSayFirst = 0x8B0;  // Wake, Cave, Note1, Note2, Tower, Fight, Dead, Portal1, Portal2, Close, Thanks
++	constexpr RE::FormID kWHFindIt = 0x8BC;
++	constexpr RE::FormID kWHNotNow = 0x8BD;
++	constexpr RE::FormID kWHWantTo = 0x8BE;
++	constexpr RE::FormID kWHGoHome = 0x8BF;
++	constexpr RE::FormID kWHStay = 0x8C0;
++	constexpr RE::FormID kWHLightRed = 0x1037E4;   // Skyrim.esm MQ206LightRedRim
++	constexpr RE::FormID kWHLightFire = 0xB15EE;   // Skyrim.esm LightForgeFire01
++	constexpr RE::FormID kWHBoom = 0xEA517;        // Skyrim.esm FireballStormImpactExplosionNoDamage
++	constexpr RE::FormID kWHPoof = 0x60DAF;        // Skyrim.esm FXAtronachFireDeathExplosion
 +	// voice pack (follower dialogue) in her esp
 +	constexpr RE::FormID kAffinityGlobal = 0x847;
 +	constexpr RE::FormID kVoiceGlobal = 0x848;
@@ -234,11 +312,14 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	// human form: a separate NPC that waits disabled in her own holding cell
  	constexpr RE::FormID kHumanNPC = 0x817;
  	constexpr RE::FormID kHumanRef = 0x823;
-@@ -76,8 +104,18 @@
+@@ -76,8 +121,29 @@
  	void             GrimoireFound();
  	void             GrimoireCleared();
  	int              WeaponTier(RE::TESObjectWEAP* w);
 +	void             SyncGlobals();
++	void             FollowerCall(const char* a_fn, bool a_args);
++	void             WHNoteFound();
++	void             StartWayHome(bool a_force);
  
  	std::atomic<bool> g_human{ false };     // saved: which form is the active one
 +	RE::TESGlobal*    g_affGlobal = nullptr;
@@ -250,10 +331,18 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +	bool              g_lockReached = false;  // saved: she reached the lock value once
 +	bool              g_drunkSwap = false;    // saved: her form was changed because she got drunk
 +	float             g_lastFav = -1e9f;      // saved: last favorite gift
++	// quest "A Way Home" (all saved)
++	enum WHLine { kWake, kCave, kNote1, kNote2, kTower, kFight, kDead, kPortal1, kPortal2, kClose, kThanks };
++	int               g_wh = 0;               // 0 not started, 5 asked, 10 hunt, 20 note, 30 tower, 35 boss, 40 portal, 50 stayed, 60 gone
++	RE::FormID        g_whLoc1 = 0, g_whLoc2 = 0, g_whChest = 0, g_whBoss = 0, g_whPortal = 0, g_whLight = 0;
++	float             g_whAskAt = -1e9f;
++	float             g_firstJoin = -1.0f;
++	std::uint32_t     g_whSaid = 0;           // lines already said (bits)
++	bool              g_gone = false;         // she went home: gone for good
  	std::atomic<bool> g_swapping{ false };
  	float             g_lastForm = -1e9f;   // saved: last form change (anti-spam clock)
  	RE::SpellItem*   g_callSpell = nullptr;
-@@ -317,6 +355,7 @@
+@@ -317,6 +383,7 @@
  		}
  		int   applied = 0;
  		float before = 0, after = 0;
@@ -261,7 +350,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		{
  			std::scoped_lock l(g_lock);
  			NewDayCheck();
-@@ -328,14 +367,27 @@
+@@ -328,14 +395,27 @@
  			}
  			before = g_affinity;
  			g_affinity = std::clamp(g_affinity + static_cast<float>(d), -100.0f, 100.0f);
@@ -290,7 +379,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			return 0;
  		}
  		AddLog(std::format("{} {:+d} -> {:.0f}", a_reason, applied, after));
-@@ -356,6 +408,54 @@
+@@ -356,6 +436,54 @@
  		return applied;
  	}
  
@@ -345,7 +434,384 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	bool CooldownDone(float& a_last, float a_hours)
  	{
  		std::scoped_lock l(g_lock);
-@@ -750,6 +850,17 @@
+@@ -626,7 +754,7 @@
+ 	{
+ 		auto a = Loona();
+ 		auto player = RE::PlayerCharacter::GetSingleton();
+-		if (!a || !player) {
++		if (!a || !player || g_gone) {
+ 			return;
+ 		}
+ 		if (a->IsDead()) {
+@@ -685,6 +813,356 @@
+ 	}
+ 
+ 	// ------------------------------------------------------------------ events
++	// ------------------------------------------------------------------ quest "A Way Home"
++	template <class... Args>
++	void WHCall(const char* a_fn, Args... a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) {
++			return;
++		}
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(std::forward<Args>(a_args)...);
++		vm->DispatchStaticCall("LoonaWayHome", a_fn, args, cb);
++	}
++
++	RE::TESQuest* WHQuest() { return RE::TESDataHandler::GetSingleton()->LookupForm<RE::TESQuest>(kWHQuest, kLoonaFile); }
++	template <class T>
++	T* WHForm(RE::FormID a_id) { return RE::TESDataHandler::GetSingleton()->LookupForm<T>(a_id, kLoonaFile); }
++	RE::TESObjectREFR* RefByID(RE::FormID a_id) { return a_id ? RE::TESForm::LookupByID<RE::TESObjectREFR>(a_id) : nullptr; }
++
++	void WHStep(int a_stage, int a_done, int a_show)
++	{
++		g_wh = a_stage;
++		if (auto q = WHQuest()) {
++			WHCall("Step", q, static_cast<std::int32_t>(a_stage), static_cast<std::int32_t>(a_done), static_cast<std::int32_t>(a_show));
++		}
++	}
++
++	void WHTarget(RE::TESObjectREFR* a_ref)
++	{
++		if (auto q = WHQuest(); q && a_ref) {
++			WHCall("Target", q, a_ref);
++		}
++	}
++
++	void Later(int a_ms, std::function<void()> a_fn)
++	{
++		std::thread([a_ms, a_fn]() {
++			std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
++			SKSE::GetTaskInterface()->AddTask(a_fn);
++		}).detach();
++	}
++
++	void WHSay(int a_line, bool a_once = true)
++	{
++		if (a_once && (g_whSaid & (1u << a_line))) {
++			return;
++		}
++		g_whSaid |= 1u << a_line;
++		auto a = Loona();
++		auto t = WHForm<RE::TESTopic>(kWHSayFirst + a_line);
++		if (a && t && !a->IsDead()) {
++			WHCall("Speak", a, t);
++		}
++	}
++
++	void WHBoom(RE::TESObjectREFR* a_at, RE::FormID a_expl)
++	{
++		auto e = RE::TESForm::LookupByID<RE::BGSExplosion>(a_expl);
++		if (a_at && e) {
++			a_at->PlaceObjectAtMe(e, false);
++		}
++	}
++
++	RE::BGSLocation* PickLair(RE::FormID a_exclude)
++	{
++		std::vector<RE::BGSLocation*> fresh, any;
++		for (auto loc : RE::TESDataHandler::GetSingleton()->GetFormArray<RE::BGSLocation>()) {
++			if (!loc || loc->GetFormID() == a_exclude || !loc->HasKeywordString("LocTypeWarlockLair") || !loc->worldLocMarker.get()) {
++				continue;
++			}
++			any.push_back(loc);
++			if (!loc->everCleared && !loc->IsCleared()) {
++				fresh.push_back(loc);
++			}
++		}
++		auto& pool = fresh.empty() ? any : fresh;
++		if (pool.empty()) {
++			return nullptr;
++		}
++		static std::mt19937 rng{ std::random_device{}() };
++		return pool[std::uniform_int_distribution<std::size_t>(0, pool.size() - 1)(rng)];
++	}
++
++	bool PlayerIn(RE::FormID a_loc, bool a_interior)
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto loc = a_loc ? RE::TESForm::LookupByID<RE::BGSLocation>(a_loc) : nullptr;
++		auto cur = pc ? pc->GetCurrentLocation() : nullptr;
++		if (!loc || !cur || !(cur == loc || cur->IsParent(loc))) {
++			return false;
++		}
++		auto cell = pc->GetParentCell();
++		return !a_interior || (cell && cell->IsInteriorCell());
++	}
++
++	// the boss chest of the cell the player is in (a container with a location ref type), else any container
++	RE::TESObjectREFR* BossSpot()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto cell = pc ? pc->GetParentCell() : nullptr;
++		if (!cell) {
++			return nullptr;
++		}
++		RE::TESObjectREFR* best = nullptr;
++		RE::TESObjectREFR* anyBox = nullptr;
++		cell->ForEachReference([&](RE::TESObjectREFR* r) {
++			if (r && !r->IsDisabled() && !r->IsDeleted()) {
++				auto base = r->GetBaseObject();
++				if (base && base->Is(RE::FormType::Container)) {
++					if (r->extraList.HasType<RE::ExtraLocationRefType>()) {
++						best = r;
++						return RE::BSContainer::ForEachResult::kStop;
++					}
++					if (!anyBox) anyBox = r;
++				}
++			}
++			return RE::BSContainer::ForEachResult::kContinue;
++		});
++		return best ? best : anyBox;
++	}
++
++	bool WHReady(bool a_force)
++	{
++		auto a = Loona();
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!a || !pc || g_wh != 0 || g_gone || !WHQuest()) {
++			return false;
++		}
++		if (a_force) {
++			return true;
++		}
++		const float days = g_firstJoin < 0.0f ? 0.0f : (Now() - g_firstJoin) / 24.0f;
++		return LC::whOn && IsFollower(a) && !g_human && g_affinity >= static_cast<float>(LC::whMinAff.load()) &&
++		       pc->GetLevel() >= LC::whMinLvl.load() && days >= static_cast<float>(LC::whMinDays.load());
++	}
++
++	void StartWayHome(bool a_force)
++	{
++		if (!WHReady(a_force)) {
++			return;
++		}
++		if (auto g = WHForm<RE::TESGlobal>(kWHCanAsk)) {
++			g->value = 1.0f;
++		}
++		WHStep(5, 0, 0);
++		AddLog("A Way Home: Loona smells sulfur");
++		Later(2500, []() { WHSay(kWake, false); });
++		SNEvent("wayhome_smell", "Loona woke the player up: she smells sulfur, the real kind from her home in Hell, somewhere close in Skyrim.");
++	}
++
++	void WHBeginHunt()
++	{
++		auto loc = PickLair(0);
++		if (!loc) {
++			AddLog("A Way Home: no conjurers' lair found");
++			return;
++		}
++		g_whLoc1 = loc->GetFormID();
++		WHTarget(loc->worldLocMarker.get().get());
++		WHStep(10, 0, 10);
++		AddLog(std::format("A Way Home: the trail leads to {}", loc->GetName()));
++		SNEvent("wayhome_hunt", std::format("Loona and the player are following the smell of hell sulfur. It leads to {}, a conjurers' lair.", loc->GetName()));
++	}
++
++	void WHPostpone()
++	{
++		if (auto g = WHForm<RE::TESGlobal>(kWHCanAsk)) {
++			g->value = 0.0f;
++		}
++		g_whAskAt = Now() + 48.0f;
++		AddLog("A Way Home: not now (she'll ask again in 2 days)");
++	}
++
++	void WHNoteFound()
++	{
++		if (g_wh != 10) {
++			return;
++		}
++		WHStep(20, 10, 20);
++		WHSay(kNote1);
++		Later(6000, []() { WHSay(kNote2); });
++		SNEvent("wayhome_note", "The player found notes from a warlock named Vorhenn: he is trying to open a door to Loona's world. She could go back home.");
++	}
++
++	void WHTower()
++	{
++		auto loc = PickLair(g_whLoc1);
++		if (!loc) {
++			return;
++		}
++		g_whLoc2 = loc->GetFormID();
++		WHTarget(loc->worldLocMarker.get().get());
++		WHStep(30, 20, 30);
++		AddLog(std::format("A Way Home: Vorhenn's lair is {}", loc->GetName()));
++	}
++
++	void WHPortal()
++	{
++		auto boss = RefByID(g_whBoss);
++		auto base = WHForm<RE::TESObjectACTI>(kWHPortal);
++		if (!boss || !base) {
++			return;
++		}
++		auto portal = boss->PlaceObjectAtMe(base, true);
++		if (!portal) {
++			return;
++		}
++		g_whPortal = portal->GetFormID();
++		WHCall("Scale", portal.get(), 2.5f);
++		if (auto lb = RE::TESForm::LookupByID<RE::TESObjectLIGH>(kWHLightRed)) {
++			if (auto l = portal->PlaceObjectAtMe(lb, true)) g_whLight = l->GetFormID();
++		}
++		if (auto lb = RE::TESForm::LookupByID<RE::TESObjectLIGH>(kWHLightFire)) {
++			portal->PlaceObjectAtMe(lb, false);
++		}
++		WHBoom(portal.get(), kWHBoom);
++		WHTarget(portal.get());
++		WHStep(40, 35, 40);
++		AddLog("A Way Home: the burning door is open");
++		SNEvent("wayhome_portal", "Vorhenn is dead and his portal, a burning door to Loona's home world, is open right in front of them. The player has to decide: send her home or ask her to stay.");
++	}
++
++	void WHClosePortal()
++	{
++		auto portal = RefByID(g_whPortal);
++		if (portal) {
++			WHBoom(portal, kWHBoom);
++			portal->Disable();
++		}
++		if (auto l = RefByID(g_whLight)) {
++			l->Disable();
++		}
++	}
++
++	void WHStay()
++	{
++		if (g_wh != 40) {
++			return;
++		}
++		g_wh = 50;
++		WHSay(kClose);
++		Later(3500, []() {
++			WHClosePortal();
++			if (auto pc = RE::PlayerCharacter::GetSingleton()) {
++				if (auto sp = WHForm<RE::SpellItem>(kWHHellbound); sp && !pc->HasSpell(sp)) pc->AddSpell(sp);
++			}
++			if (auto q = WHQuest()) {
++				WHCall("Finish", q, static_cast<std::int32_t>(50), WHForm<RE::TESObjectBOOK>(kWHNote));
++			}
++			Change(20, "She chose to stay with you", "wayhome_stayed",
++				"The player asked Loona to stay instead of going home. She closed the burning door to her world herself. She chose the player over Hell.", true);
++			Notify("Hellbound: fire resistance 50%");
++			Later(5000, []() { WHSay(kThanks); });
++		});
++	}
++
++	void WHLeave()
++	{
++		if (g_wh != 40) {
++			return;
++		}
++		g_wh = 60;
++		AddLog("A Way Home: Loona went home");
++		FollowerCall("DismissFollower", true);
++		if (auto q = WHQuest()) {
++			WHCall("Finish", q, static_cast<std::int32_t>(60), WHForm<RE::TESObjectBOOK>(kWHNote));
++		}
++		Later(2500, []() {
++			auto a = Loona();
++			if (a) {
++				if (auto portal = RefByID(g_whPortal)) a->MoveTo(portal);
++				WHBoom(a, kWHPoof);
++			}
++			Later(900, []() {
++				g_gone = true;
++				if (auto a = Loona()) a->Disable();
++				if (auto pc = RE::PlayerCharacter::GetSingleton()) {
++					if (g_callSpell) pc->RemoveSpell(g_callSpell);
++					if (g_formSpell) pc->RemoveSpell(g_formSpell);
++				}
++				Later(2500, []() { WHClosePortal(); });
++			});
++		});
++	}
++
++	void WayHomeTick()
++	{
++		if (g_gone || g_wh == 0 || g_wh >= 50) {
++			return;
++		}
++		auto a = Loona();
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!a || !pc) {
++			return;
++		}
++		switch (g_wh) {
++		case 5:
++			if (auto g = WHForm<RE::TESGlobal>(kWHCanAsk); g && g->value < 0.5f && Now() >= g_whAskAt && IsFollower(a) && a->Is3DLoaded()) {
++				g->value = 1.0f;
++				WHSay(kWake, false);
++			}
++			break;
++		case 10:
++			if (PlayerIn(g_whLoc1, true)) {
++				if (IsFollower(a)) WHSay(kCave);
++				if (!g_whChest) {
++					if (auto spot = BossSpot()) {
++						g_whChest = spot->GetFormID();
++						if (auto q = WHQuest()) WHCall("PlaceNote", q, spot, WHForm<RE::TESObjectBOOK>(kWHNote));
++						AddLog("A Way Home: Vorhenn's notes are in this lair");
++					}
++				}
++			}
++			break;
++		case 30:
++			if (PlayerIn(g_whLoc2, true) && !g_whBoss) {
++				auto spot = BossSpot();
++				auto base = WHForm<RE::TESNPC>(kWHVorhenn);
++				if (!spot) spot = pc;
++				if (base) {
++					if (auto boss = spot->PlaceObjectAtMe(base, true)) {
++						g_whBoss = boss->GetFormID();
++						WHTarget(boss.get());
++						WHStep(35, 30, 35);
++						WHSay(kTower);
++						AddLog("A Way Home: Vorhenn is here");
++					}
++				}
++			}
++			break;
++		case 35:
++			if (auto boss = RefByID(g_whBoss) ? RefByID(g_whBoss)->As<RE::Actor>() : nullptr) {
++				if (boss->IsDead()) {
++					if (!(g_whSaid & (1u << kDead))) {
++						WHSay(kDead);
++						Later(4000, []() { WHPortal(); });
++					}
++				} else if (boss->IsInCombat()) {
++					WHSay(kFight);
++				}
++			}
++			break;
++		case 40:
++			if (auto portal = RefByID(g_whPortal); portal && pc->GetPosition().GetDistance(portal->GetPosition()) < 800.0f && !(g_whSaid & (1u << kPortal1))) {
++				WHSay(kPortal1);
++				Later(6000, []() { WHSay(kPortal2); });
++			}
++			break;
++		}
++	}
++
+ 	class Sinks :
+ 		public RE::BSTEventSink<RE::TESSpellCastEvent>,
+ 		public RE::BSTEventSink<RE::TESHitEvent>,
+@@ -737,6 +1215,10 @@
+ 
+ 		RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* e, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
+ 		{
++			if (e && e->newContainer == 0x14 && e->baseObj && e->baseObj == RE::TESDataHandler::GetSingleton()->LookupFormID(kWHNote, kLoonaFile)) {
++				SKSE::GetTaskInterface()->AddTask([]() { WHNoteFound(); });
++				return RE::BSEventNotifyControl::kContinue;
++			}
+ 			if (e && e->newContainer == 0x14 && g_grimItem && e->baseObj == g_grimItem->GetFormID()) {
+ 				SKSE::GetTaskInterface()->AddTask([]() { GrimoireFound(); });
+ 				return RE::BSEventNotifyControl::kContinue;
+@@ -750,6 +1232,17 @@
  				return RE::BSEventNotifyControl::kContinue;
  			}
  			const std::string name = item->GetName();
@@ -363,7 +829,21 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			if (auto alch = item->As<RE::AlchemyItem>(); alch && alch->IsFood()) {
  				SKSE::GetTaskInterface()->AddTask([name]() {
  					if (!CooldownDone(g_lastFood, static_cast<float>(LC::cdFoodH.load()))) {
-@@ -1374,9 +1485,123 @@
+@@ -801,6 +1294,13 @@
+ 		{
+ 			SKSE::GetTaskInterface()->AddTask([]() { GrimoireCleared(); });
+ 			SKSE::GetTaskInterface()->AddTask([]() {
++				if (g_wh == 10 && !g_whChest && PlayerIn(g_whLoc1, false)) {
++					auto pc = RE::PlayerCharacter::GetSingleton();
++					g_whChest = pc->GetFormID();
++					if (auto q = WHQuest()) WHCall("PlaceNote", q, static_cast<RE::TESObjectREFR*>(pc), WHForm<RE::TESObjectBOOK>(kWHNote));
++				}
++			});
++			SKSE::GetTaskInterface()->AddTask([]() {
+ 				auto a = Loona();
+ 				auto player = RE::PlayerCharacter::GetSingleton();
+ 				if (!a || !player || !IsFollower(a) || !a->Is3DLoaded()) {
+@@ -1374,11 +1874,161 @@
  	}
  
  	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
@@ -404,6 +884,27 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +			return;
 +		}
 +		const auto topic = info->parentTopic->GetFormID();
++		auto       dh = RE::TESDataHandler::GetSingleton();
++		if (topic == dh->LookupFormID(kWHFindIt, kLoonaFile) && g_wh == 5) {
++			WHBeginHunt();
++			return;
++		}
++		if (topic == dh->LookupFormID(kWHNotNow, kLoonaFile) && g_wh == 5) {
++			WHPostpone();
++			return;
++		}
++		if (topic == dh->LookupFormID(kWHWantTo, kLoonaFile) && g_wh == 20) {
++			WHTower();
++			return;
++		}
++		if (topic == dh->LookupFormID(kWHGoHome, kLoonaFile)) {
++			WHLeave();
++			return;
++		}
++		if (topic == dh->LookupFormID(kWHStay, kLoonaFile)) {
++			WHStay();
++			return;
++		}
 +		int        which = -1;
 +		for (int i = 0; i < 6; ++i) {
 +			if (g_topic[i] && g_topic[i] == topic) which = i;
@@ -423,6 +924,21 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		case 5: FollowerCall("DismissFollower", true); break;
 +		}
 +	}
++
++	class SleepSink : public RE::BSTEventSink<RE::TESSleepStopEvent>
++	{
++	public:
++		static SleepSink* Get()
++		{
++			static SleepSink s;
++			return &s;
++		}
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESSleepStopEvent*, RE::BSTEventSource<RE::TESSleepStopEvent>*) override
++		{
++			Later(1500, []() { StartWayHome(false); });
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
 +
 +	class TopicSink : public RE::BSTEventSink<RE::TESTopicInfoEvent>
 +	{
@@ -485,37 +1001,65 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		PopupTick();
 +		SyncGlobals();
  		auto a = Loona();
- 		if (!a) {
+-		if (!a) {
++		if (!a || g_gone) {
  			return;
-@@ -1421,6 +1646,7 @@
+ 		}
+ 		static int growTick = 0;
+@@ -1403,6 +2053,9 @@
+ 				g_powerUnlocked = true;
+ 				unlockedNow = true;
+ 			}
++			if (now && g_firstJoin < 0.0f) {
++				g_firstJoin = Now();
++			}
+ 		}
+ 		if (unlockedNow) {
+ 			AddLog("Loona joined you: Call Loona unlocked");
+@@ -1421,6 +2074,8 @@
  			StartGrimoire();  // no SkyrimNet to bring it up: she tells you on her own
  		}
  		RandomFormTick(a);
 +		DrunkTick(a);
++		WayHomeTick();
  		FartTick(a);
  	}
  
-@@ -1640,6 +1866,9 @@
+@@ -1640,6 +2295,17 @@
  		s->WriteRecordData(g_lastRndFart);
  		s->WriteRecordData(g_soiledAt);
  		s->WriteRecordData(static_cast<std::uint8_t>(g_soiled));
 +		s->WriteRecordData(static_cast<std::uint8_t>(g_lockReached));
 +		s->WriteRecordData(static_cast<std::uint8_t>(g_drunkSwap));
 +		s->WriteRecordData(g_lastFav);
++		s->WriteRecordData(static_cast<std::int32_t>(g_wh));
++		for (auto id : { g_whLoc1, g_whLoc2, g_whChest, g_whBoss, g_whPortal, g_whLight }) {
++			s->WriteRecordData(id);
++		}
++		s->WriteRecordData(g_whAskAt);
++		s->WriteRecordData(g_firstJoin);
++		s->WriteRecordData(g_whSaid);
++		s->WriteRecordData(static_cast<std::uint8_t>(g_gone));
  	}
  
  	void ResetState()
-@@ -1666,6 +1895,9 @@
+@@ -1666,6 +2332,15 @@
  		g_lastRoll = -1e9f;
  		g_lastFartOrder = g_lastRndFart = g_soiledAt = -1e9f;
  		g_soiled = false;
 +		g_lockReached = false;
 +		g_drunkSwap = false;
 +		g_lastFav = -1e9f;
++		g_wh = 0;
++		g_whLoc1 = g_whLoc2 = g_whChest = g_whBoss = g_whPortal = g_whLight = 0;
++		g_whAskAt = -1e9f;
++		g_firstJoin = -1.0f;
++		g_whSaid = 0;
++		g_gone = false;
  	}
  
  	void OnLoad(SKSE::SerializationInterface* s)
-@@ -1735,6 +1967,14 @@
+@@ -1735,6 +2410,29 @@
  				s->ReadRecordData(so);
  				g_soiled = so != 0;
  			}
@@ -527,10 +1071,25 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +				g_drunkSwap = ds != 0;
 +				s->ReadRecordData(g_lastFav);
 +			}
++			if (version >= 9) {
++				std::int32_t wh = 0;
++				s->ReadRecordData(wh);
++				g_wh = wh;
++				for (RE::FormID* id : { &g_whLoc1, &g_whLoc2, &g_whChest, &g_whBoss, &g_whPortal, &g_whLight }) {
++					s->ReadRecordData(*id);
++					if (*id && !s->ResolveFormID(*id, *id)) *id = 0;
++				}
++				s->ReadRecordData(g_whAskAt);
++				s->ReadRecordData(g_firstJoin);
++				s->ReadRecordData(g_whSaid);
++				std::uint8_t gone = 0;
++				s->ReadRecordData(gone);
++				g_gone = gone != 0;
++			}
  		}
  	}
  
-@@ -1763,6 +2003,21 @@
+@@ -1763,6 +2461,21 @@
  		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
  		g_dialogueFollower = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
  		g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
@@ -552,30 +1111,32 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
  		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
  		g_fbr = REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
-@@ -1776,6 +2031,7 @@
+@@ -1776,6 +2489,8 @@
  			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
 +			holder->AddEventSink<RE::TESTopicInfoEvent>(TopicSink::Get());
++			holder->AddEventSink<RE::TESSleepStopEvent>(SleepSink::Get());
  		}
  		if (auto ui = RE::UI::GetSingleton()) {
  			ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
-@@ -1869,11 +2125,14 @@
+@@ -1869,11 +2584,15 @@
  		{ "iFartMinAffinity", &LC::fartOrderMin, -100, 100 }, { "iFartOrderHours", &LC::cdFartOrderH, 0, 72 }, { "iFartOrderAccidentPct", &LC::fartOrderAccPct, 0, 100 },
  		{ "iRandomFartHours", &LC::rndFartHours, 1, 168 }, { "iRandomFartPct", &LC::rndFartPct, 0, 100 }, { "iRandomAccidentPct", &LC::rndAccPct, 0, 100 },
  		{ "iAutoCleanHours", &LC::autoCleanHours, 0, 72 },
 +		{ "iLockAffinityAt", &LC::affLockAt, -100, 100 }, { "iFavorite", &LC::amtFav, 0, 20 }, { "iFavoriteHours", &LC::cdFavH, 0, 720 },
 +		{ "iDrunkLevel", &LC::drunkLevel, 0, 2 },
++		{ "iWayHomeAffinity", &LC::whMinAff, -100, 100 }, { "iWayHomeLevel", &LC::whMinLvl, 1, 100 }, { "iWayHomeDays", &LC::whMinDays, 0, 60 },
  	};
  	const BoolSetting kBools[] = {
  		{ "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
  		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions }, { "bGrowWithPlayer", &LC::growOn }, { "bFormPower", &LC::formPower }, { "bFormAuto", &LC::formAuto }, { "bFormRandom", &LC::formRandom },
  		{ "bFarts", &LC::fartsOn }, { "bFartOrderAccident", &LC::fartOrderAccident }, { "bRandomFarts", &LC::rndFartOn }, { "bRandomAccident", &LC::rndAccident },
-+		{ "bLockAffinity", &LC::affLock }, { "bFavorites", &LC::favOn }, { "bDrunkForm", &LC::drunkForm }, { "bDrunkRevert", &LC::drunkRevert }, { "bVoice", &LC::voiceOn },
++		{ "bLockAffinity", &LC::affLock }, { "bFavorites", &LC::favOn }, { "bDrunkForm", &LC::drunkForm }, { "bDrunkRevert", &LC::drunkRevert }, { "bVoice", &LC::voiceOn }, { "bWayHome", &LC::whOn },
  	};
  }
  
-@@ -1910,6 +2169,14 @@
+@@ -1910,6 +2629,14 @@
  		s.shortFarts = g_shortFarts;
  		s.longFarts = g_longFarts;
  		s.soiled = g_soiled;
@@ -590,7 +1151,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		s.log = g_log;
  		return s;
  	}
-@@ -1921,8 +2188,10 @@
+@@ -1921,8 +2648,10 @@
  				std::scoped_lock l(g_lock);
  				g_affinity = 0.0f;
  				g_gained = g_lost = 0;
@@ -602,10 +1163,42 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			AddLog("Affinity reset to 0");
  		});
  	}
-@@ -2042,6 +2311,18 @@
+@@ -1949,14 +2678,14 @@
+ 				return;
+ 			}
+ 			const int  mode = callPowerMode.load();
+-			const bool want = mode == 0 || (mode == 1 && g_powerUnlocked);
++			const bool want = !g_gone && (mode == 0 || (mode == 1 && g_powerUnlocked));
+ 			if (want && !player->HasSpell(g_callSpell)) {
+ 				player->AddSpell(g_callSpell);
+ 			} else if (!want && player->HasSpell(g_callSpell)) {
+ 				player->RemoveSpell(g_callSpell);
+ 			}
+ 			if (g_formSpell) {
+-				const bool wantForm = formPower.load() && (GrimoireDone() || g_human) && FormsReady();
++				const bool wantForm = !g_gone && formPower.load() && (GrimoireDone() || g_human) && FormsReady();
+ 				if (wantForm && !player->HasSpell(g_formSpell)) {
+ 					player->AddSpell(g_formSpell);
+ 				} else if (!wantForm && player->HasSpell(g_formSpell)) {
+@@ -2042,6 +2771,33 @@
  
  	void TestPopup(int a_kind) { ShowPopup(a_kind); }
  
++	int  WayHomeStage() { return g_wh; }
++	bool LoonaGone() { return g_gone; }
++
++	std::string WayHomeWhere()
++	{
++		const RE::FormID id = g_wh >= 30 ? g_whLoc2 : g_whLoc1;
++		auto loc = id ? RE::TESForm::LookupByID<RE::BGSLocation>(id) : nullptr;
++		return loc && loc->GetName() ? loc->GetName() : "";
++	}
++
++	void StartWayHomeNow()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() { StartWayHome(true); });
++	}
++
 +	std::string GetFavList()
 +	{
 +		std::scoped_lock l(favMutex);
@@ -621,7 +1214,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	bool IsHuman() { return g_human.load(); }
  	bool HumanFormReady() { return FormsReady(); }
  	void RequestFormChange()
-@@ -2122,12 +2403,24 @@
+@@ -2122,12 +2878,24 @@
  	{
  		std::ifstream f(kIniPath);
  		std::string   line;
@@ -646,7 +1239,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			int        v = 0;
  			try {
  				v = std::stoi(Trim(line.substr(eq + 1)));
-@@ -2141,6 +2434,13 @@
+@@ -2141,6 +2909,13 @@
  				if (k == s.key) *s.value = v != 0;
  			}
  		}
@@ -660,7 +1253,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void SaveSettings()
-@@ -2151,6 +2451,8 @@
+@@ -2151,6 +2926,8 @@
  			return;
  		}
  		f << "[Loona Companion]\n";
