@@ -1,6 +1,6 @@
 diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
---- a/lc/Menu.cpp	2026-12-24 03:37:52.221137970 -0500
-+++ b/lc/Menu.cpp	2026-12-24 03:37:52.222398713 -0500
+--- a/lc/Menu.cpp	2026-12-24 04:26:08.000016943 -0500
++++ b/lc/Menu.cpp	2026-12-24 04:26:08.001235673 -0500
 @@ -6,6 +6,7 @@
  
  #include "Settings.h"
@@ -63,7 +63,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		ImGui::SeparatorText("Combat style");
  		int style = LC::combatStyle.load();
  		bool changed = false;
-@@ -220,6 +255,22 @@
+@@ -220,6 +255,36 @@
  
  		ImGui::SeparatorText("Affinity");
  		Check(LC::affinityOn, "Enable affinity##af");
@@ -71,6 +71,20 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
 +		if (LC::affLock) {
 +			Slider("Lock at##ala", LC::affLockAt, 0, 100, "%d");
 +			ImGui::TextDisabled("Once she reaches it, nothing can lower her affinity below it. It can still go up.");
++		}
++
++		ImGui::SeparatorText("Her clothes");
++		{
++			int om = LC::outfitMode.load();
++			bool ch = ImGui::RadioButton("Her normal clothes##om0", &om, 0);
++			ImGui::SameLine();
++			ch |= ImGui::RadioButton("Naked##om1", &om, 1);
++			if (ch) {
++				LC::outfitMode = om;
++				LC::SaveSettings();
++				LC::ApplyOutfit();
++			}
++			ImGui::TextDisabled("Collar, shirt, shorts, leggings and gloves. Other clothes you give her are left alone.");
 +		}
 +
 +		ImGui::SeparatorText("Voice");
@@ -86,7 +100,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  
  		ImGui::SeparatorText("Heart popups");
  		Check(LC::popups, "Show heart popups##pp");
-@@ -252,6 +303,25 @@
+@@ -252,6 +317,25 @@
  		Slider("Compliment (SkyrimNet)##r3", LC::amtCompliment, 0, 10, "%+d");
  		Slider("Gift: food or drink##r4", LC::amtFood, 0, 10, "%+d");
  		Slider("Gift: two-handed weapon##r5", LC::amtWeapon, 0, 10, "%+d");
@@ -112,7 +126,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		ImGui::SeparatorText("Lowers affinity");
  		Slider("You hit her##r6", LC::amtHit, -20, 0, "%+d");
  		Slider("Insult / mockery (SkyrimNet)##r7", LC::amtInsult, -20, 0, "%+d");
-@@ -271,6 +341,7 @@
+@@ -271,6 +355,7 @@
  		Slider("Compliment##c3", LC::cdComplimentH, 0, 72, "%d hours");
  		Slider("Food or drink gift##c4", LC::cdFoodH, 0, 72, "%d hours");
  		Slider("Two-handed weapon gift##c5", LC::cdWeaponDays, 0, 60, "%d days");
@@ -120,7 +134,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		Slider("Insult##c6", LC::cdInsultH, 0, 72, "%d hours");
  		Slider("Called a dog / mocked looks##c7", LC::cdMockLooksH, 0, 72, "%d hours");
  		Slider("Hits close together count once##c8", LC::hitMergeSec, 0, 60, "%d s (real)");
-@@ -330,6 +401,42 @@
+@@ -330,6 +415,42 @@
  		if (s.soiled && ImGui::Button("Clean her now")) LC::CleanNow();
  	}
  
@@ -163,7 +177,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  	// ---- SkyrimNet
  	void __stdcall RenderSkyrimNet()
  	{
-@@ -376,6 +483,7 @@
+@@ -376,6 +497,7 @@
  		SKSEMenuFramework::AddSectionItem("Cooldowns & Limits", RenderLimits);
  		SKSEMenuFramework::AddSectionItem("Needs (PNO)", RenderNeeds);
  		SKSEMenuFramework::AddSectionItem("Farts", RenderFarts);
@@ -172,8 +186,8 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
  		logger::info("Menu registered");
 diff -ruN pa/lc/Settings.h pb/lc/Settings.h
---- a/lc/Settings.h	2026-12-24 03:37:52.221183841 -0500
-+++ b/lc/Settings.h	2026-12-24 03:37:52.222279842 -0500
+--- a/lc/Settings.h	2026-12-24 04:26:08.000073754 -0500
++++ b/lc/Settings.h	2026-12-24 04:26:08.001218377 -0500
 @@ -3,6 +3,7 @@
  
  // Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
@@ -199,7 +213,7 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
  	inline std::atomic<int>  cdFartOrderH{ 2 };
  	inline std::atomic<bool> fartOrderAccident{ true };  // a long one can come out and soil her
  	inline std::atomic<int>  fartOrderAccPct{ 10 };
-@@ -59,6 +60,37 @@
+@@ -59,6 +60,41 @@
  	inline std::atomic<int>  rndAccPct{ 3 };
  	inline std::atomic<int>  autoCleanHours{ 4 };        // 0 = never on her own
  
@@ -231,13 +245,17 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
 +	std::string WayHomeWhere();
 +	void        StartWayHomeNow();
 +
++	// ---- Her clothes: 0 her normal clothes, 1 naked
++	inline std::atomic<int> outfitMode{ 0 };
++	void ApplyOutfit();
++
 +	// ---- Voiced follower dialogue (her esp's voice pack)
 +	inline std::atomic<bool> voiceOn{ true };
 +
  	// ---- SkyrimNet
  	inline std::atomic<bool> skyrimNet{ true };
  	inline std::atomic<bool> skyrimNetActions{ true };
-@@ -122,6 +154,10 @@
+@@ -122,6 +158,10 @@
  		int   gainedToday = 0;
  		int   lostToday = 0;
  		bool  fbrFound = false, soiled = false;
@@ -249,8 +267,8 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
  		float hoursLeftFart = 0;
  		float hoursLeftCompliment = 0, hoursLeftFood = 0, hoursLeftWeapon = 0, hoursLeftInsult = 0, hoursLeftMock = 0, hoursLeftNeeds = 0;
 diff -ruN pa/lc/main.cpp pb/lc/main.cpp
---- a/lc/main.cpp	2026-12-24 03:37:52.220986447 -0500
-+++ b/lc/main.cpp	2026-12-24 03:37:52.222516129 -0500
+--- a/lc/main.cpp	2026-12-24 04:26:07.999763834 -0500
++++ b/lc/main.cpp	2026-12-24 04:26:08.001246233 -0500
 @@ -12,6 +12,20 @@
  
  #include "Settings.h"
@@ -272,7 +290,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  namespace logger = SKSE::log;
  using namespace std::chrono_literals;
  
-@@ -27,7 +41,38 @@
+@@ -27,7 +41,41 @@
  	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
  	constexpr RE::FormID kPNOConfigQuest = 0x87C;
  	constexpr std::uint32_t kSaveID = 'LOON';
@@ -304,6 +322,9 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +	constexpr RE::FormID kTopicTrade = 0x84F;
 +	constexpr RE::FormID kTopicFavor = 0x850;
 +	constexpr RE::FormID kTopicDismiss = 0x851;
++	// her clothes (UBE_Loona_Assets.esp): collar, shorts, leggings, shirt, gloves
++	constexpr auto       kAssetsFile = "UBE_Loona_Assets.esp";
++	constexpr RE::FormID kClothes[] = { 0x80D, 0x811, 0x813, 0x815, 0x819 };
 +	// iActions (drunk NPCs)
 +	constexpr auto       kIActionsFile = "iActions.esp";
 +	constexpr RE::FormID kDrunkFaction = 0x002;
@@ -312,7 +333,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	// human form: a separate NPC that waits disabled in her own holding cell
  	constexpr RE::FormID kHumanNPC = 0x817;
  	constexpr RE::FormID kHumanRef = 0x823;
-@@ -76,8 +121,29 @@
+@@ -76,8 +124,29 @@
  	void             GrimoireFound();
  	void             GrimoireCleared();
  	int              WeaponTier(RE::TESObjectWEAP* w);
@@ -342,7 +363,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	std::atomic<bool> g_swapping{ false };
  	float             g_lastForm = -1e9f;   // saved: last form change (anti-spam clock)
  	RE::SpellItem*   g_callSpell = nullptr;
-@@ -317,6 +383,7 @@
+@@ -317,6 +386,7 @@
  		}
  		int   applied = 0;
  		float before = 0, after = 0;
@@ -350,7 +371,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		{
  			std::scoped_lock l(g_lock);
  			NewDayCheck();
-@@ -328,14 +395,27 @@
+@@ -328,14 +398,27 @@
  			}
  			before = g_affinity;
  			g_affinity = std::clamp(g_affinity + static_cast<float>(d), -100.0f, 100.0f);
@@ -379,7 +400,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			return 0;
  		}
  		AddLog(std::format("{} {:+d} -> {:.0f}", a_reason, applied, after));
-@@ -356,6 +436,54 @@
+@@ -356,6 +439,54 @@
  		return applied;
  	}
  
@@ -434,7 +455,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	bool CooldownDone(float& a_last, float a_hours)
  	{
  		std::scoped_lock l(g_lock);
-@@ -626,7 +754,7 @@
+@@ -626,7 +757,7 @@
  	{
  		auto a = Loona();
  		auto player = RE::PlayerCharacter::GetSingleton();
@@ -443,7 +464,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			return;
  		}
  		if (a->IsDead()) {
-@@ -685,6 +813,356 @@
+@@ -685,6 +816,356 @@
  	}
  
  	// ------------------------------------------------------------------ events
@@ -800,7 +821,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	class Sinks :
  		public RE::BSTEventSink<RE::TESSpellCastEvent>,
  		public RE::BSTEventSink<RE::TESHitEvent>,
-@@ -737,6 +1215,10 @@
+@@ -737,6 +1218,10 @@
  
  		RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* e, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
  		{
@@ -811,7 +832,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			if (e && e->newContainer == 0x14 && g_grimItem && e->baseObj == g_grimItem->GetFormID()) {
  				SKSE::GetTaskInterface()->AddTask([]() { GrimoireFound(); });
  				return RE::BSEventNotifyControl::kContinue;
-@@ -750,6 +1232,17 @@
+@@ -750,6 +1235,17 @@
  				return RE::BSEventNotifyControl::kContinue;
  			}
  			const std::string name = item->GetName();
@@ -829,7 +850,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			if (auto alch = item->As<RE::AlchemyItem>(); alch && alch->IsFood()) {
  				SKSE::GetTaskInterface()->AddTask([name]() {
  					if (!CooldownDone(g_lastFood, static_cast<float>(LC::cdFoodH.load()))) {
-@@ -801,6 +1294,13 @@
+@@ -801,6 +1297,13 @@
  		{
  			SKSE::GetTaskInterface()->AddTask([]() { GrimoireCleared(); });
  			SKSE::GetTaskInterface()->AddTask([]() {
@@ -843,7 +864,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				auto a = Loona();
  				auto player = RE::PlayerCharacter::GetSingleton();
  				if (!a || !player || !IsFollower(a) || !a->Is3DLoaded()) {
-@@ -1374,11 +1874,161 @@
+@@ -1374,11 +1877,161 @@
  	}
  
  	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
@@ -1006,7 +1027,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			return;
  		}
  		static int growTick = 0;
-@@ -1403,6 +2053,9 @@
+@@ -1403,6 +2056,9 @@
  				g_powerUnlocked = true;
  				unlockedNow = true;
  			}
@@ -1016,7 +1037,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (unlockedNow) {
  			AddLog("Loona joined you: Call Loona unlocked");
-@@ -1421,6 +2074,8 @@
+@@ -1421,6 +2077,8 @@
  			StartGrimoire();  // no SkyrimNet to bring it up: she tells you on her own
  		}
  		RandomFormTick(a);
@@ -1025,7 +1046,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		FartTick(a);
  	}
  
-@@ -1640,6 +2295,17 @@
+@@ -1640,6 +2298,17 @@
  		s->WriteRecordData(g_lastRndFart);
  		s->WriteRecordData(g_soiledAt);
  		s->WriteRecordData(static_cast<std::uint8_t>(g_soiled));
@@ -1043,7 +1064,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void ResetState()
-@@ -1666,6 +2332,15 @@
+@@ -1666,6 +2335,15 @@
  		g_lastRoll = -1e9f;
  		g_lastFartOrder = g_lastRndFart = g_soiledAt = -1e9f;
  		g_soiled = false;
@@ -1059,7 +1080,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void OnLoad(SKSE::SerializationInterface* s)
-@@ -1735,6 +2410,29 @@
+@@ -1735,6 +2413,29 @@
  				s->ReadRecordData(so);
  				g_soiled = so != 0;
  			}
@@ -1089,7 +1110,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  	}
  
-@@ -1763,6 +2461,21 @@
+@@ -1763,6 +2464,21 @@
  		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
  		g_dialogueFollower = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
  		g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
@@ -1111,7 +1132,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
  		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
  		g_fbr = REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
-@@ -1776,6 +2489,8 @@
+@@ -1776,6 +2492,8 @@
  			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
@@ -1120,12 +1141,23 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (auto ui = RE::UI::GetSingleton()) {
  			ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
-@@ -1869,11 +2584,15 @@
+@@ -1813,6 +2531,10 @@
+ 			LC::ApplyCallPower();
+ 			LC::ApplyNoTraps();
+ 			SNRegisterAll();
++			std::thread([]() {
++				std::this_thread::sleep_for(4s);
++				LC::ApplyOutfit();
++			}).detach();
+ 			break;
+ 		default:
+ 			break;
+@@ -1869,11 +2591,15 @@
  		{ "iFartMinAffinity", &LC::fartOrderMin, -100, 100 }, { "iFartOrderHours", &LC::cdFartOrderH, 0, 72 }, { "iFartOrderAccidentPct", &LC::fartOrderAccPct, 0, 100 },
  		{ "iRandomFartHours", &LC::rndFartHours, 1, 168 }, { "iRandomFartPct", &LC::rndFartPct, 0, 100 }, { "iRandomAccidentPct", &LC::rndAccPct, 0, 100 },
  		{ "iAutoCleanHours", &LC::autoCleanHours, 0, 72 },
 +		{ "iLockAffinityAt", &LC::affLockAt, -100, 100 }, { "iFavorite", &LC::amtFav, 0, 20 }, { "iFavoriteHours", &LC::cdFavH, 0, 720 },
-+		{ "iDrunkLevel", &LC::drunkLevel, 0, 2 },
++		{ "iDrunkLevel", &LC::drunkLevel, 0, 2 }, { "iOutfit", &LC::outfitMode, 0, 1 },
 +		{ "iWayHomeAffinity", &LC::whMinAff, -100, 100 }, { "iWayHomeLevel", &LC::whMinLvl, 1, 100 }, { "iWayHomeDays", &LC::whMinDays, 0, 60 },
  	};
  	const BoolSetting kBools[] = {
@@ -1136,7 +1168,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	};
  }
  
-@@ -1910,6 +2629,14 @@
+@@ -1910,6 +2636,14 @@
  		s.shortFarts = g_shortFarts;
  		s.longFarts = g_longFarts;
  		s.soiled = g_soiled;
@@ -1151,7 +1183,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		s.log = g_log;
  		return s;
  	}
-@@ -1921,8 +2648,10 @@
+@@ -1921,8 +2655,10 @@
  				std::scoped_lock l(g_lock);
  				g_affinity = 0.0f;
  				g_gained = g_lost = 0;
@@ -1163,7 +1195,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			AddLog("Affinity reset to 0");
  		});
  	}
-@@ -1949,14 +2678,14 @@
+@@ -1949,14 +2685,14 @@
  				return;
  			}
  			const int  mode = callPowerMode.load();
@@ -1180,7 +1212,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				if (wantForm && !player->HasSpell(g_formSpell)) {
  					player->AddSpell(g_formSpell);
  				} else if (!wantForm && player->HasSpell(g_formSpell)) {
-@@ -2042,6 +2771,33 @@
+@@ -2042,6 +2778,72 @@
  
  	void TestPopup(int a_kind) { ShowPopup(a_kind); }
  
@@ -1199,6 +1231,45 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		SKSE::GetTaskInterface()->AddTask([]() { StartWayHome(true); });
 +	}
 +
++	// Gives her clothes back (and dresses her) or takes them away, as the menu says.
++	void ApplyOutfit()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto a = Loona();
++			auto dh = RE::TESDataHandler::GetSingleton();
++			if (!a || g_gone || !dh->LookupModByName(kAssetsFile)) {
++				return;
++			}
++			const bool naked = outfitMode.load() == 1;
++			auto       counts = a->GetInventoryCounts();
++			auto       eq = RE::ActorEquipManager::GetSingleton();
++			int        changed = 0;
++			for (auto id : kClothes) {
++				auto item = dh->LookupForm<RE::TESObjectARMO>(id, kAssetsFile);
++				if (!item) {
++					continue;
++				}
++				const auto it = counts.find(item);
++				const int  have = it != counts.end() ? it->second : 0;
++				if (naked && have > 0) {
++					a->RemoveItem(item, have, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
++					++changed;
++				} else if (!naked) {
++					if (have <= 0) {
++						a->AddObjectToContainer(item, nullptr, 1, nullptr);
++						++changed;
++					}
++					if (eq) {
++						eq->EquipObject(a, item);
++					}
++				}
++			}
++			if (changed) {
++				AddLog(naked ? "Her clothes were taken off (naked)" : "Her clothes were given back");
++			}
++		});
++	}
++
 +	std::string GetFavList()
 +	{
 +		std::scoped_lock l(favMutex);
@@ -1214,7 +1285,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	bool IsHuman() { return g_human.load(); }
  	bool HumanFormReady() { return FormsReady(); }
  	void RequestFormChange()
-@@ -2122,12 +2878,24 @@
+@@ -2122,12 +2924,24 @@
  	{
  		std::ifstream f(kIniPath);
  		std::string   line;
@@ -1239,7 +1310,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			int        v = 0;
  			try {
  				v = std::stoi(Trim(line.substr(eq + 1)));
-@@ -2141,6 +2909,13 @@
+@@ -2141,6 +2955,13 @@
  				if (k == s.key) *s.value = v != 0;
  			}
  		}
@@ -1253,7 +1324,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void SaveSettings()
-@@ -2151,6 +2926,8 @@
+@@ -2151,6 +2972,8 @@
  			return;
  		}
  		f << "[Loona Companion]\n";
