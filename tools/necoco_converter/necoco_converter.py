@@ -7,7 +7,7 @@ import os, re, sys, html, struct, shutil, time, configparser, traceback
 import numpy as np
 from scipy.spatial import cKDTree
 
-VERSION = "1.0"
+VERSION = "1.1"
 K = 8            # body vertices blended per outfit vertex
 NEAR, FAR = 2.0, 12.0  # full movement within NEAR units of the body, fading to none at FAR
 MIN_KNOWN = 0.4  # share of an outfit's sliders that must be body sliders for it to count as a UBE outfit
@@ -74,22 +74,39 @@ def read_nif_shapes(path):
         q += 4
         nv, = struct.unpack_from('<H', d, q); q += 2
         dsz, = struct.unpack_from('<I', d, q); q += 4
-        pos = None
+        cands = []
         if dsz > 0 and nv > 0:
             vs = (desc & 0xF) * 4
             full = bool((desc >> 54) & 1)
-            raw = np.frombuffer(d, np.uint8, nv * vs, q).reshape(nv, vs)
-            pos = raw[:, :12].copy().view('<f4').reshape(nv, 3) if full else raw[:, :6].copy().view('<f2').reshape(nv, 3).astype(np.float32)
-        elif skin >= 0 and types[bt[skin]] in ('NiSkinInstance', 'BSDismemberSkinInstance'):
-            _, part = struct.unpack_from('<ii', d, offs[skin])
-            if part >= 0:
-                q3 = offs[part]
-                n, ds, vs = struct.unpack_from('<III', d, q3)
-                if vs:
-                    raw = np.frombuffer(d, np.uint8, ds, q3 + 20).reshape(ds // vs, vs)
-                    pos = raw[:, :12].copy().view('<f4').reshape(-1, 3)
+            for f in (full, not full):
+                try:
+                    raw = np.frombuffer(d, np.uint8, nv * vs, q).reshape(nv, vs)
+                    cands.append(raw[:, :12].copy().view('<f4').reshape(nv, 3) if f else raw[:, :6].copy().view('<f2').reshape(nv, 3).astype(np.float32))
+                except Exception:
+                    pass
+        if skin >= 0 and types[bt[skin]] in ('NiSkinInstance', 'BSDismemberSkinInstance'):
+            try:
+                _, part = struct.unpack_from('<ii', d, offs[skin])
+                if part >= 0 and types[bt[part]] == 'NiSkinPartition':
+                    q3 = offs[part]
+                    n, ds, vs = struct.unpack_from('<III', d, q3)
+                    if vs and ds:
+                        raw = np.frombuffer(d, np.uint8, ds, q3 + 20).reshape(ds // vs, vs)
+                        cands.insert(0, raw[:, :12].copy().view('<f4').reshape(-1, 3))
+            except Exception:
+                pass
+        pos = None
+        for c in cands:   # first candidate that looks like real positions
+            c = c.astype(np.float64)
+            if len(c) and np.isfinite(c).all() and np.abs(c).max() < 1e5:
+                pos = c; break
+        if pos is None and cands:   # keep what is readable, park broken vertices far away
+            c = cands[0].astype(np.float64)
+            bad = ~np.isfinite(c).all(1) | (np.abs(np.nan_to_num(c)).max(1) >= 1e5)
+            c[bad] = 1e6
+            pos = c
         if pos is not None and name >= 0:
-            out[strs[name].lower()] = dict(pos=pos.astype(np.float64), tr=tr, rot=rot, scale=sc)
+            out[strs[name].lower()] = dict(pos=pos, tr=tr, rot=rot, scale=sc)
     return out
 
 OSD_DT = np.dtype([('i', '<u2'), ('v', '<f4', 3)])
@@ -214,11 +231,14 @@ def convert_set(block, setname, body, vfs, log):
         return None, 'no readable shapes in the nif'
     weights = []
     for tgt, s in shapes:
-        world = (s['pos'] * s['scale']) @ s['rot'].T + s['tr']
+        rot = s['rot'] if np.isfinite(s['rot']).all() and abs(np.linalg.det(s['rot'])) > 1e-6 else np.eye(3)
+        scale = s['scale'] if np.isfinite(s['scale']) and s['scale'] > 1e-6 else 1.0
+        tr = s['tr'] if np.isfinite(s['tr']).all() else np.zeros(3)
+        world = (s['pos'] * scale) @ rot.T + tr
         d, i = tree.query(world, k=K)
         d = np.maximum(d, 1e-4); w = 1 / d ** 2; w /= w.sum(1, keepdims=True)
         w *= np.clip((FAR - d[:, 0]) / (FAR - NEAR), 0, 1)[:, None]
-        back = s['rot'] / (s['scale'] or 1.0)   # world movement -> shape space
+        back = rot / scale   # world movement -> shape space
         weights.append((tgt, i, w, back))
     osd_name = 'Necoco - %s.osd' % safe_name(setname)
     recs = {}; blocks = []
@@ -259,8 +279,9 @@ def main():
     skip_p = [x.lower() for x in split(F.get('skip_projects'))]
     only_p = [x.lower() for x in split(F.get('only_projects'))]
     skip_m = split(F.get('skip_mods'))
-    base = P['mo2_base']; outmod = P['output_mod']
-    out_root = os.path.join(base, P['mods_folder'], outmod)
+    base = P['mo2_base']
+    out_root = os.path.join(base, P['mods_folder'], P['output_mod'])
+    outmod = os.path.basename(os.path.normpath(out_root))
 
     print('Necoco Converter %s' % VERSION)
     print('Reading the load order of profile "%s"...' % P['profile'])
