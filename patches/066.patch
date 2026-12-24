@@ -1,0 +1,668 @@
+diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
+--- a/lc/Menu.cpp	2026-12-24 03:10:50.819508747 -0500
++++ b/lc/Menu.cpp	2026-12-24 03:10:50.820784932 -0500
+@@ -6,6 +6,7 @@
+ 
+ #include "Settings.h"
+ 
++#include <cstdio>
+ #include <format>
+ 
+ namespace logger = SKSE::log;
+@@ -62,12 +63,25 @@
+ 		ImGui::TextDisabled("-100 hostile | -25 guarded | 25 warming up | 60 loyal | 80+ tells her stories");
+ 		ImGui::Text("Today: +%d of %d   |   -%d of %d", s.gainedToday, LC::capGainPerDay.load(), s.lostToday, LC::capLossPerDay.load());
+ 		ImGui::Text("Traveling with you: %s", s.follower ? "yes" : "no");
++		if (LC::affLock) {
++			if (s.lockReached) {
++				ImGui::TextColored(ImVec4(1, 0.6f, 0.8f, 1), "Locked: her affinity can't drop below %d.", LC::affLockAt.load());
++			} else {
++				ImGui::TextDisabled("Affinity lock at %d: not reached yet.", LC::affLockAt.load());
++			}
++		}
++		if (s.iActionsFound) {
++			ImGui::Text("Drunk (iActions): %s%s", s.drunk ? "yes" : "no", s.drunkSwapped ? " - changed form" : "");
++		}
+ 
+ 		ImGui::SeparatorText("Cooldowns");
+ 		ImGui::TextDisabled("In-game time; waiting and sleeping don't count, fast travel does.");
+ 		Left("Compliment", s.hoursLeftCompliment);
+ 		Left("Food / drink gift", s.hoursLeftFood);
+ 		Left("Two-handed weapon gift", s.hoursLeftWeapon);
++		if (LC::favOn) {
++			Left("Favorite gift", s.hoursLeftFav);
++		}
+ 		Left("Insult", s.hoursLeftInsult);
+ 		Left("Called a dog / mocked looks", s.hoursLeftMock);
+ 		if (s.pnoFound) {
+@@ -142,6 +156,27 @@
+ 		}
+ 		ImGui::TextDisabled("Only after the grimoire quest. Never in combat, and the time between changes still applies.");
+ 
++		ImGui::SeparatorText("When she gets drunk (iActions)");
++		if (!LC::GetStatus().iActionsFound) {
++			ImGui::TextDisabled("iActions.esp not found: this does nothing.");
++		} else {
++			Check(LC::drunkForm, "She changes to her other form when drunk##df");
++			if (LC::drunkForm) {
++				int lvl = LC::drunkLevel.load();
++				bool ch = ImGui::RadioButton("First drink##dl0", &lvl, 0);
++				ImGui::SameLine();
++				ch |= ImGui::RadioButton("Drunk (stumbling)##dl1", &lvl, 1);
++				ImGui::SameLine();
++				ch |= ImGui::RadioButton("Passed out##dl2", &lvl, 2);
++				if (ch) {
++					LC::drunkLevel = lvl;
++					LC::SaveSettings();
++				}
++				Check(LC::drunkRevert, "Change back when she sobers up##dr");
++			}
++			ImGui::TextDisabled("Only after the grimoire quest. Ignores the time between changes.");
++		}
++
+ 		ImGui::SeparatorText("Combat style");
+ 		int style = LC::combatStyle.load();
+ 		bool changed = false;
+@@ -220,6 +255,22 @@
+ 
+ 		ImGui::SeparatorText("Affinity");
+ 		Check(LC::affinityOn, "Enable affinity##af");
++		Check(LC::affLock, "Lock affinity once she reaches a value##al");
++		if (LC::affLock) {
++			Slider("Lock at##ala", LC::affLockAt, 0, 100, "%d");
++			ImGui::TextDisabled("Once she reaches it, nothing can lower her affinity below it. It can still go up.");
++		}
++
++		ImGui::SeparatorText("Voice");
++		{
++			const auto st = LC::GetStatus();
++			if (!st.voiceFound) {
++				ImGui::TextDisabled("Her voice pack was not found in her esp.");
++			}
++		}
++		Check(LC::voiceOn, "Voiced follower dialogue##vo");
++		ImGui::TextDisabled("Her voiced lines when you talk to her (follow, wait, trade, favor...).");
++		ImGui::TextDisabled("The tone follows her affinity: up to 40 / 41-70 / 71+.");
+ 
+ 		ImGui::SeparatorText("Heart popups");
+ 		Check(LC::popups, "Show heart popups##pp");
+@@ -252,6 +303,25 @@
+ 		Slider("Compliment (SkyrimNet)##r3", LC::amtCompliment, 0, 10, "%+d");
+ 		Slider("Gift: food or drink##r4", LC::amtFood, 0, 10, "%+d");
+ 		Slider("Gift: two-handed weapon##r5", LC::amtWeapon, 0, 10, "%+d");
++		ImGui::SeparatorText("Favorite gifts");
++		Check(LC::favOn, "Enable favorite gifts##fv");
++		if (LC::favOn) {
++			Slider("Favorite gift##r11", LC::amtFav, 0, 10, "%+d");
++			static char buf[1024] = {};
++			static bool loaded = false;
++			if (!loaded) {
++				const auto cur = LC::GetFavList();
++				std::snprintf(buf, sizeof(buf), "%s", cur.c_str());
++				loaded = true;
++			}
++			ImGui::InputTextMultiline("##favlist", buf, sizeof(buf), ImVec2(-1, 60));
++			if (ImGui::IsItemDeactivatedAfterEdit()) {
++				LC::SetFavList(buf);
++				LC::SaveSettings();
++			}
++			ImGui::TextDisabled("Comma-separated. Any item whose name contains one of these counts (any case).");
++			ImGui::TextDisabled("A favorite gives this instead of the normal food or weapon amount.");
++		}
+ 		ImGui::SeparatorText("Lowers affinity");
+ 		Slider("You hit her##r6", LC::amtHit, -20, 0, "%+d");
+ 		Slider("Insult / mockery (SkyrimNet)##r7", LC::amtInsult, -20, 0, "%+d");
+@@ -271,6 +341,7 @@
+ 		Slider("Compliment##c3", LC::cdComplimentH, 0, 72, "%d hours");
+ 		Slider("Food or drink gift##c4", LC::cdFoodH, 0, 72, "%d hours");
+ 		Slider("Two-handed weapon gift##c5", LC::cdWeaponDays, 0, 60, "%d days");
++		Slider("Favorite gift##c9", LC::cdFavH, 0, 72, "%d hours");
+ 		Slider("Insult##c6", LC::cdInsultH, 0, 72, "%d hours");
+ 		Slider("Called a dog / mocked looks##c7", LC::cdMockLooksH, 0, 72, "%d hours");
+ 		Slider("Hits close together count once##c8", LC::hitMergeSec, 0, 60, "%d s (real)");
+diff -ruN pa/lc/Settings.h pb/lc/Settings.h
+--- a/lc/Settings.h	2026-12-24 03:10:50.819552349 -0500
++++ b/lc/Settings.h	2026-12-24 03:10:50.820900509 -0500
+@@ -3,6 +3,7 @@
+ 
+ // Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
+ #include <deque>
++#include <mutex>
+ 
+ namespace LC
+ {
+@@ -42,13 +43,13 @@
+ 
+ 	// ---- Needs (Private Needs - Orgasm)
+ 	inline std::atomic<bool> needsOn{ true };
+-	inline std::atomic<int>  peeMinAffinity{ 60 };
+-	inline std::atomic<int>  wetMinAffinity{ 80 };
++	inline std::atomic<int>  peeMinAffinity{ 80 };
++	inline std::atomic<int>  wetMinAffinity{ 90 };
+ 	inline std::atomic<int>  cdNeedsH{ 6 };
+ 
+ 	// ---- Farts and accidents
+ 	inline std::atomic<bool> fartsOn{ true };            // this mod handles her farts (Fear Body Reactions leaves them alone)
+-	inline std::atomic<int>  fartOrderMin{ 40 };         // affinity to fart on request
++	inline std::atomic<int>  fartOrderMin{ 70 };         // affinity to fart on request
+ 	inline std::atomic<int>  cdFartOrderH{ 2 };
+ 	inline std::atomic<bool> fartOrderAccident{ true };  // a long one can come out and soil her
+ 	inline std::atomic<int>  fartOrderAccPct{ 10 };
+@@ -59,6 +60,27 @@
+ 	inline std::atomic<int>  rndAccPct{ 3 };
+ 	inline std::atomic<int>  autoCleanHours{ 4 };        // 0 = never on her own
+ 
++	// ---- Affinity lock: once she reaches affLockAt it never drops below it
++	inline std::atomic<bool> affLock{ true };
++	inline std::atomic<int>  affLockAt{ 71 };
++
++	// ---- Favorite gifts (any item whose name contains one of the comma-separated words)
++	inline std::atomic<bool> favOn{ true };
++	inline std::atomic<int>  amtFav{ 3 };
++	inline std::atomic<int>  cdFavH{ 24 };
++	inline std::mutex        favMutex;
++	inline std::string       favList = "Black-Briar Mead, Firebrand Wine, Skooma, Venison, Horker Meat, Mammoth Snout";
++	std::string GetFavList();
++	void        SetFavList(const std::string& a_list);
++
++	// ---- Drunk (iActions): she changes form when drunk
++	inline std::atomic<bool> drunkForm{ true };
++	inline std::atomic<int>  drunkLevel{ 1 };  // 0 first drink, 1 drunk (stumbling), 2 passed out
++	inline std::atomic<bool> drunkRevert{ true };
++
++	// ---- Voiced follower dialogue (her esp's voice pack)
++	inline std::atomic<bool> voiceOn{ true };
++
+ 	// ---- SkyrimNet
+ 	inline std::atomic<bool> skyrimNet{ true };
+ 	inline std::atomic<bool> skyrimNetActions{ true };
+@@ -122,6 +144,10 @@
+ 		int   gainedToday = 0;
+ 		int   lostToday = 0;
+ 		bool  fbrFound = false, soiled = false;
++		bool  lockReached = false;
++		bool  iActionsFound = false, drunk = false, drunkSwapped = false;
++		bool  voiceFound = false;
++		float hoursLeftFav = 0;
+ 		int   shortFarts = 0, longFarts = 0;
+ 		float hoursLeftFart = 0;
+ 		float hoursLeftCompliment = 0, hoursLeftFood = 0, hoursLeftWeapon = 0, hoursLeftInsult = 0, hoursLeftMock = 0, hoursLeftNeeds = 0;
+diff -ruN pa/lc/main.cpp pb/lc/main.cpp
+--- a/lc/main.cpp	2026-12-24 03:10:50.819332600 -0500
++++ b/lc/main.cpp	2026-12-24 03:10:50.820829388 -0500
+@@ -12,6 +12,20 @@
+ 
+ #include "Settings.h"
+ 
++namespace RE
++{
++	// Sent when a dialogue line starts (0) and ends (1). CommonLib only forward-declares it.
++	struct TESTopicInfoEvent
++	{
++		NiPointer<TESObjectREFR> speakerRef;       // 00
++		FormID                   topicInfoFormID;  // 08
++		std::uint32_t            type;             // 0C
++		std::uint16_t            stage;            // 10
++		std::uint16_t            pad12;
++		std::uint32_t            pad14;
++	};
++}
++
+ namespace logger = SKSE::log;
+ using namespace std::chrono_literals;
+ 
+@@ -27,7 +41,21 @@
+ 	constexpr auto       kPNOFile = "Private Needs - Orgasm.esp";
+ 	constexpr RE::FormID kPNOConfigQuest = 0x87C;
+ 	constexpr std::uint32_t kSaveID = 'LOON';
+-	constexpr std::uint32_t kSaveVersion = 7;
++	constexpr std::uint32_t kSaveVersion = 8;
++	// voice pack (follower dialogue) in her esp
++	constexpr RE::FormID kAffinityGlobal = 0x847;
++	constexpr RE::FormID kVoiceGlobal = 0x848;
++	constexpr RE::FormID kTopicRecruit = 0x84C;
++	constexpr RE::FormID kTopicFollow = 0x84D;
++	constexpr RE::FormID kTopicWait = 0x84E;
++	constexpr RE::FormID kTopicTrade = 0x84F;
++	constexpr RE::FormID kTopicFavor = 0x850;
++	constexpr RE::FormID kTopicDismiss = 0x851;
++	// iActions (drunk NPCs)
++	constexpr auto       kIActionsFile = "iActions.esp";
++	constexpr RE::FormID kDrunkFaction = 0x002;
++	constexpr RE::FormID kPassedOutFaction = 0x005;
++	constexpr RE::FormID kDrunkSpell = 0x00B;
+ 	// human form: a separate NPC that waits disabled in her own holding cell
+ 	constexpr RE::FormID kHumanNPC = 0x817;
+ 	constexpr RE::FormID kHumanRef = 0x823;
+@@ -78,6 +106,15 @@
+ 	int              WeaponTier(RE::TESObjectWEAP* w);
+ 
+ 	std::atomic<bool> g_human{ false };     // saved: which form is the active one
++	RE::TESGlobal*    g_affGlobal = nullptr;
++	RE::TESGlobal*    g_voiceGlobal = nullptr;
++	RE::FormID        g_topic[6] = {};      // recruit, follow, wait, trade, favor, dismiss
++	RE::TESFaction*   g_drunkFaction = nullptr;
++	RE::TESFaction*   g_passedOutFaction = nullptr;
++	RE::SpellItem*    g_drunkSpell = nullptr;
++	bool              g_lockReached = false;  // saved: she reached the lock value once
++	bool              g_drunkSwap = false;    // saved: her form was changed because she got drunk
++	float             g_lastFav = -1e9f;      // saved: last favorite gift
+ 	std::atomic<bool> g_swapping{ false };
+ 	float             g_lastForm = -1e9f;   // saved: last form change (anti-spam clock)
+ 	RE::SpellItem*   g_callSpell = nullptr;
+@@ -317,6 +354,7 @@
+ 		}
+ 		int   applied = 0;
+ 		float before = 0, after = 0;
++		bool  locked = false;
+ 		{
+ 			std::scoped_lock l(g_lock);
+ 			NewDayCheck();
+@@ -328,14 +366,27 @@
+ 			}
+ 			before = g_affinity;
+ 			g_affinity = std::clamp(g_affinity + static_cast<float>(d), -100.0f, 100.0f);
++			if (LC::affLock) {
++				const float lockAt = static_cast<float>(LC::affLockAt.load());
++				if (g_affinity >= lockAt) {
++					g_lockReached = true;
++				}
++				if (g_lockReached && g_affinity < before) {
++					const float held = std::max(g_affinity, std::min(before, lockAt));  // never below the lock (never pushed up either)
++					locked = held != g_affinity;
++					g_affinity = held;
++				}
++			}
+ 			after = g_affinity;
+ 			applied = static_cast<int>(after - before);
+ 			if (applied > 0) g_gained += applied;
+ 			if (applied < 0) g_lost -= applied;
+ 			g_pendingPopup += applied;
+ 		}
++		SyncGlobals();
+ 		if (applied == 0) {
+-			AddLog(std::format("{} ({:+d}) - daily limit reached, no change", a_reason, a_delta));
++			AddLog(locked ? std::format("{} ({:+d}) - affinity is locked at {}", a_reason, a_delta, LC::affLockAt.load()) :
++			                std::format("{} ({:+d}) - daily limit reached, no change", a_reason, a_delta));
+ 			return 0;
+ 		}
+ 		AddLog(std::format("{} {:+d} -> {:.0f}", a_reason, applied, after));
+@@ -356,6 +407,54 @@
+ 		return applied;
+ 	}
+ 
++	// Mirrors the affinity and the voice toggle into her esp's globals (the dialogue conditions read them).
++	void SyncGlobals()
++	{
++		float aff = 0.0f;
++		{
++			std::scoped_lock l(g_lock);
++			if (LC::affLock && g_affinity >= static_cast<float>(LC::affLockAt.load())) {
++				g_lockReached = true;
++			}
++			aff = LC::affinityOn ? g_affinity : 0.0f;
++		}
++		if (g_affGlobal) {
++			g_affGlobal->value = std::round(aff);
++		}
++		if (g_voiceGlobal) {
++			g_voiceGlobal->value = LC::voiceOn ? 1.0f : 0.0f;
++		}
++	}
++
++	std::string Lower(std::string a_s)
++	{
++		std::transform(a_s.begin(), a_s.end(), a_s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
++		return a_s;
++	}
++
++	// True if the item's name contains one of the favorite words (comma-separated, any case).
++	bool IsFavorite(const std::string& a_name)
++	{
++		const std::string name = Lower(a_name);
++		std::string       list = LC::GetFavList();
++		std::size_t       p = 0;
++		while (p <= list.size()) {
++			auto e = list.find(',', p);
++			if (e == std::string::npos) e = list.size();
++			std::string w = list.substr(p, e - p);
++			const auto b = w.find_first_not_of(" \t");
++			const auto z = w.find_last_not_of(" \t");
++			if (b != std::string::npos) {
++				w = Lower(w.substr(b, z - b + 1));
++				if (!w.empty() && name.find(w) != std::string::npos) {
++					return true;
++				}
++			}
++			p = e + 1;
++		}
++		return false;
++	}
++
+ 	bool CooldownDone(float& a_last, float a_hours)
+ 	{
+ 		std::scoped_lock l(g_lock);
+@@ -750,6 +849,17 @@
+ 				return RE::BSEventNotifyControl::kContinue;
+ 			}
+ 			const std::string name = item->GetName();
++			if (LC::favOn && !name.empty() && IsFavorite(name)) {
++				SKSE::GetTaskInterface()->AddTask([name]() {
++					if (!CooldownDone(g_lastFav, static_cast<float>(LC::cdFavH.load()))) {
++						AddLog("Favorite gift (" + name + ") - she already got a favorite today");
++						return;
++					}
++					Stamp(g_lastFav);
++					Change(LC::amtFav.load(), "Favorite gift: " + name, "gift_favorite", "The player gave Loona " + name + ", one of her favorite things. She is genuinely happy about it, even if she tries to play it cool.");
++				});
++				return RE::BSEventNotifyControl::kContinue;
++			}
+ 			if (auto alch = item->As<RE::AlchemyItem>(); alch && alch->IsFood()) {
+ 				SKSE::GetTaskInterface()->AddTask([name]() {
+ 					if (!CooldownDone(g_lastFood, static_cast<float>(LC::cdFoodH.load()))) {
+@@ -1374,9 +1484,123 @@
+ 	}
+ 
+ 	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
++	// ------------------------------------------------------------------ voice pack: what her follower lines do
++	void FollowerCall(const char* a_fn, bool a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !g_dialogueFollower) {
++			return;
++		}
++		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(RE::TESQuest::FORMTYPE, g_dialogueFollower);
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		if (a_args) {
++			auto args = RE::MakeFunctionArguments(static_cast<std::int32_t>(0), static_cast<std::int32_t>(0));
++			vm->DispatchMethodCall(h, "DialogueFollowerScript", a_fn, args, cb);
++		} else {
++			auto args = RE::MakeFunctionArguments();
++			vm->DispatchMethodCall(h, "DialogueFollowerScript", a_fn, args, cb);
++		}
++	}
++
++	void ActorCall(RE::Actor* a, const char* a_fn, bool a_value)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a) {
++			return;
++		}
++		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(RE::Actor::FORMTYPE, a);
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<bool>(a_value));
++		vm->DispatchMethodCall(h, "Actor", a_fn, args, cb);
++	}
++
++	void OnVoiceLine(RE::FormID a_info)
++	{
++		auto info = RE::TESForm::LookupByID<RE::TESTopicInfo>(a_info);
++		if (!info || !info->parentTopic) {
++			return;
++		}
++		const auto topic = info->parentTopic->GetFormID();
++		int        which = -1;
++		for (int i = 0; i < 6; ++i) {
++			if (g_topic[i] && g_topic[i] == topic) which = i;
++		}
++		auto a = Loona();
++		if (which < 0 || !a) {
++			return;
++		}
++		static const char* kNames[] = { "recruit", "follow", "wait", "trade", "favor", "dismiss" };
++		logger::info("Voice line done: {} ({:08X})", kNames[which], a_info);
++		switch (which) {
++		case 0: Recruit(a); break;
++		case 1: FollowerCall("FollowerFollow", false); break;
++		case 2: FollowerCall("FollowerWait", false); break;
++		case 3: ActorCall(a, "OpenInventory", true); break;
++		case 4: ActorCall(a, "SetDoingFavor", true); break;
++		case 5: FollowerCall("DismissFollower", true); break;
++		}
++	}
++
++	class TopicSink : public RE::BSTEventSink<RE::TESTopicInfoEvent>
++	{
++	public:
++		static TopicSink* Get()
++		{
++			static TopicSink s;
++			return &s;
++		}
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESTopicInfoEvent* e, RE::BSTEventSource<RE::TESTopicInfoEvent>*) override
++		{
++			if (e && e->type == 1 && e->topicInfoFormID) {
++				const auto id = e->topicInfoFormID;
++				SKSE::GetTaskInterface()->AddTask([id]() { OnVoiceLine(id); });
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++
++	// ------------------------------------------------------------------ drunk (iActions): she changes form
++	bool DrunkReached(RE::Actor* a)
++	{
++		switch (LC::drunkLevel.load()) {
++		case 0: return g_drunkFaction && a->IsInFaction(g_drunkFaction) && a->GetFactionRank(g_drunkFaction, false) >= 0;
++		case 1: return g_drunkSpell && a->HasSpell(g_drunkSpell);
++		default: return g_passedOutFaction && a->IsInFaction(g_passedOutFaction);
++		}
++	}
++
++	void DrunkTick(RE::Actor* a)
++	{
++		if (!g_drunkFaction || !a || g_swapping || !FormsReady() || !GrimoireDone()) {
++			return;
++		}
++		const bool drunk = a->IsInFaction(g_drunkFaction) && a->GetFactionRank(g_drunkFaction, false) >= 0;
++		if (!g_drunkSwap) {
++			if (LC::drunkForm && DrunkReached(a)) {
++				ChangeForm(true, true);
++				if (g_swapping) {
++					g_drunkSwap = true;
++					AddLog("Loona got drunk and lost control of her form");
++					SNEvent("drunk_form", "Loona got so drunk that she lost control of her hellfire and changed form without meaning to.");
++				}
++			}
++		} else if (!drunk) {
++			if (LC::drunkRevert) {
++				ChangeForm(true, true);
++				if (!g_swapping) {
++					return;  // try again on the next tick (combat, too far...)
++				}
++				AddLog("Loona sobered up and took back her usual form");
++				SNEvent("sober_form", "Loona sobered up and changed back to her usual form.");
++			}
++			g_drunkSwap = false;
++		}
++	}
++
+ 	void Tick()
+ 	{
+ 		PopupTick();
++		SyncGlobals();
+ 		auto a = Loona();
+ 		if (!a) {
+ 			return;
+@@ -1421,6 +1645,7 @@
+ 			StartGrimoire();  // no SkyrimNet to bring it up: she tells you on her own
+ 		}
+ 		RandomFormTick(a);
++		DrunkTick(a);
+ 		FartTick(a);
+ 	}
+ 
+@@ -1640,6 +1865,9 @@
+ 		s->WriteRecordData(g_lastRndFart);
+ 		s->WriteRecordData(g_soiledAt);
+ 		s->WriteRecordData(static_cast<std::uint8_t>(g_soiled));
++		s->WriteRecordData(static_cast<std::uint8_t>(g_lockReached));
++		s->WriteRecordData(static_cast<std::uint8_t>(g_drunkSwap));
++		s->WriteRecordData(g_lastFav);
+ 	}
+ 
+ 	void ResetState()
+@@ -1666,6 +1894,9 @@
+ 		g_lastRoll = -1e9f;
+ 		g_lastFartOrder = g_lastRndFart = g_soiledAt = -1e9f;
+ 		g_soiled = false;
++		g_lockReached = false;
++		g_drunkSwap = false;
++		g_lastFav = -1e9f;
+ 	}
+ 
+ 	void OnLoad(SKSE::SerializationInterface* s)
+@@ -1735,6 +1966,14 @@
+ 				s->ReadRecordData(so);
+ 				g_soiled = so != 0;
+ 			}
++			if (version >= 8) {
++				std::uint8_t lr = 0, ds = 0;
++				s->ReadRecordData(lr);
++				s->ReadRecordData(ds);
++				g_lockReached = lr != 0;
++				g_drunkSwap = ds != 0;
++				s->ReadRecordData(g_lastFav);
++			}
+ 		}
+ 	}
+ 
+@@ -1763,6 +2002,21 @@
+ 		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
+ 		g_dialogueFollower = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
+ 		g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
++		g_affGlobal = dh->LookupForm<RE::TESGlobal>(kAffinityGlobal, kLoonaFile);
++		g_voiceGlobal = dh->LookupForm<RE::TESGlobal>(kVoiceGlobal, kLoonaFile);
++		{
++			const RE::FormID topics[6] = { kTopicRecruit, kTopicFollow, kTopicWait, kTopicTrade, kTopicFavor, kTopicDismiss };
++			for (int i = 0; i < 6; ++i) {
++				g_topic[i] = dh->LookupFormID(topics[i], kLoonaFile);
++			}
++		}
++		logger::info("Voice pack: affinity global {} voice global {} topics {}", g_affGlobal != nullptr, g_voiceGlobal != nullptr, g_topic[0] != 0);
++		if (dh->LookupModByName(kIActionsFile)) {
++			g_drunkFaction = dh->LookupForm<RE::TESFaction>(kDrunkFaction, kIActionsFile);
++			g_passedOutFaction = dh->LookupForm<RE::TESFaction>(kPassedOutFaction, kIActionsFile);
++			g_drunkSpell = dh->LookupForm<RE::SpellItem>(kDrunkSpell, kIActionsFile);
++		}
++		logger::info("iActions: drunk faction {} passed out {} drunk spell {}", g_drunkFaction != nullptr, g_passedOutFaction != nullptr, g_drunkSpell != nullptr);
+ 		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
+ 		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
+ 		g_fbr = REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
+@@ -1776,6 +2030,7 @@
+ 			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
+ 			holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
+ 			holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
++			holder->AddEventSink<RE::TESTopicInfoEvent>(TopicSink::Get());
+ 		}
+ 		if (auto ui = RE::UI::GetSingleton()) {
+ 			ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
+@@ -1869,11 +2124,14 @@
+ 		{ "iFartMinAffinity", &LC::fartOrderMin, -100, 100 }, { "iFartOrderHours", &LC::cdFartOrderH, 0, 72 }, { "iFartOrderAccidentPct", &LC::fartOrderAccPct, 0, 100 },
+ 		{ "iRandomFartHours", &LC::rndFartHours, 1, 168 }, { "iRandomFartPct", &LC::rndFartPct, 0, 100 }, { "iRandomAccidentPct", &LC::rndAccPct, 0, 100 },
+ 		{ "iAutoCleanHours", &LC::autoCleanHours, 0, 72 },
++		{ "iLockAffinityAt", &LC::affLockAt, -100, 100 }, { "iFavorite", &LC::amtFav, 0, 20 }, { "iFavoriteHours", &LC::cdFavH, 0, 720 },
++		{ "iDrunkLevel", &LC::drunkLevel, 0, 2 },
+ 	};
+ 	const BoolSetting kBools[] = {
+ 		{ "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
+ 		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions }, { "bGrowWithPlayer", &LC::growOn }, { "bFormPower", &LC::formPower }, { "bFormAuto", &LC::formAuto }, { "bFormRandom", &LC::formRandom },
+ 		{ "bFarts", &LC::fartsOn }, { "bFartOrderAccident", &LC::fartOrderAccident }, { "bRandomFarts", &LC::rndFartOn }, { "bRandomAccident", &LC::rndAccident },
++		{ "bLockAffinity", &LC::affLock }, { "bFavorites", &LC::favOn }, { "bDrunkForm", &LC::drunkForm }, { "bDrunkRevert", &LC::drunkRevert }, { "bVoice", &LC::voiceOn },
+ 	};
+ }
+ 
+@@ -1910,6 +2168,14 @@
+ 		s.shortFarts = g_shortFarts;
+ 		s.longFarts = g_longFarts;
+ 		s.soiled = g_soiled;
++		s.lockReached = g_lockReached;
++		s.iActionsFound = g_drunkFaction != nullptr;
++		s.drunkSwapped = g_drunkSwap;
++		s.voiceFound = g_affGlobal != nullptr && g_topic[0] != 0;
++		s.hoursLeftFav = HoursLeft(g_lastFav, static_cast<float>(cdFavH.load()));
++		if (auto a = Loona(); a && g_drunkFaction) {
++			s.drunk = a->IsInFaction(g_drunkFaction) && a->GetFactionRank(g_drunkFaction, false) >= 0;
++		}
+ 		s.log = g_log;
+ 		return s;
+ 	}
+@@ -1921,8 +2187,10 @@
+ 				std::scoped_lock l(g_lock);
+ 				g_affinity = 0.0f;
+ 				g_gained = g_lost = 0;
+-				g_lastCompliment = g_lastFood = g_lastWeapon = g_lastInsult = g_lastMock = g_lastNeeds = -1e9f;
++				g_lockReached = false;
++				g_lastCompliment = g_lastFood = g_lastWeapon = g_lastInsult = g_lastMock = g_lastNeeds = g_lastFav = -1e9f;
+ 			}
++			SyncGlobals();
+ 			AddLog("Affinity reset to 0");
+ 		});
+ 	}
+@@ -2042,6 +2310,18 @@
+ 
+ 	void TestPopup(int a_kind) { ShowPopup(a_kind); }
+ 
++	std::string GetFavList()
++	{
++		std::scoped_lock l(favMutex);
++		return favList;
++	}
++
++	void SetFavList(const std::string& a_list)
++	{
++		std::scoped_lock l(favMutex);
++		favList = a_list;
++	}
++
+ 	bool IsHuman() { return g_human.load(); }
+ 	bool HumanFormReady() { return FormsReady(); }
+ 	void RequestFormChange()
+@@ -2122,12 +2402,24 @@
+ 	{
+ 		std::ifstream f(kIniPath);
+ 		std::string   line;
++		int           version = 1;
+ 		while (std::getline(f, line)) {
+ 			const auto eq = line.find('=');
+ 			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) {
+ 				continue;
+ 			}
+ 			const auto k = Trim(line.substr(0, eq));
++			if (k == "sFavorites") {
++				SetFavList(Trim(line.substr(eq + 1)));
++				continue;
++			}
++			if (k == "iSettingsVersion") {
++				try {
++					version = std::stoi(Trim(line.substr(eq + 1)));
++				} catch (...) {
++				}
++				continue;
++			}
+ 			int        v = 0;
+ 			try {
+ 				v = std::stoi(Trim(line.substr(eq + 1)));
+@@ -2141,6 +2433,13 @@
+ 				if (k == s.key) *s.value = v != 0;
+ 			}
+ 		}
++		if (f.is_open() && version < 2) {
++			// new minimums for needs and farts (settings file from an older version)
++			peeMinAffinity = 80;
++			wetMinAffinity = 90;
++			fartOrderMin = 70;
++			SaveSettings();
++		}
+ 	}
+ 
+ 	void SaveSettings()
+@@ -2151,6 +2450,8 @@
+ 			return;
+ 		}
+ 		f << "[Loona Companion]\n";
++		f << "iSettingsVersion = 2\n";
++		f << "sFavorites = " << GetFavList() << "\n";
+ 		for (auto& s : kBools) f << s.key << " = " << int(s.value->load()) << "\n";
+ 		for (auto& s : kInts) f << s.key << " = " << s.value->load() << "\n";
+ 	}
