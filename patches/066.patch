@@ -1,6 +1,6 @@
 diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
---- a/lc/Menu.cpp	2026-12-24 03:32:33.855918704 -0500
-+++ b/lc/Menu.cpp	2026-12-24 03:32:33.857145476 -0500
+--- a/lc/Menu.cpp	2026-12-24 03:37:52.221137970 -0500
++++ b/lc/Menu.cpp	2026-12-24 03:37:52.222398713 -0500
 @@ -6,6 +6,7 @@
  
  #include "Settings.h"
@@ -101,7 +101,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
 +				std::snprintf(buf, sizeof(buf), "%s", cur.c_str());
 +				loaded = true;
 +			}
-+			ImGui::InputTextMultiline("##favlist", buf, sizeof(buf), ImVec2(-1, 60));
++			ImGui::InputText("##favlist", buf, sizeof(buf));
 +			if (ImGui::IsItemDeactivatedAfterEdit()) {
 +				LC::SetFavList(buf);
 +				LC::SaveSettings();
@@ -172,8 +172,8 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
  		logger::info("Menu registered");
 diff -ruN pa/lc/Settings.h pb/lc/Settings.h
---- a/lc/Settings.h	2026-12-24 03:32:33.855954155 -0500
-+++ b/lc/Settings.h	2026-12-24 03:32:33.857237113 -0500
+--- a/lc/Settings.h	2026-12-24 03:37:52.221183841 -0500
++++ b/lc/Settings.h	2026-12-24 03:37:52.222279842 -0500
 @@ -3,6 +3,7 @@
  
  // Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
@@ -249,8 +249,8 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
  		float hoursLeftFart = 0;
  		float hoursLeftCompliment = 0, hoursLeftFood = 0, hoursLeftWeapon = 0, hoursLeftInsult = 0, hoursLeftMock = 0, hoursLeftNeeds = 0;
 diff -ruN pa/lc/main.cpp pb/lc/main.cpp
---- a/lc/main.cpp	2026-12-24 03:32:33.855796966 -0500
-+++ b/lc/main.cpp	2026-12-24 03:32:33.857310153 -0500
+--- a/lc/main.cpp	2026-12-24 03:37:52.220986447 -0500
++++ b/lc/main.cpp	2026-12-24 03:37:52.222516129 -0500
 @@ -12,6 +12,20 @@
  
  #include "Settings.h"
