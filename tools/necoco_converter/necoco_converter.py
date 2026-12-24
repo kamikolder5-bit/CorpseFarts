@@ -7,7 +7,7 @@ import os, re, sys, html, struct, shutil, time, configparser, traceback
 import numpy as np
 from scipy.spatial import cKDTree
 
-VERSION = "1.1"
+VERSION = "1.2"
 K = 8            # body vertices blended per outfit vertex
 NEAR, FAR = 2.0, 12.0  # full movement within NEAR units of the body, fading to none at FAR
 MIN_KNOWN = 0.4  # share of an outfit's sliders that must be body sliders for it to count as a UBE outfit
@@ -159,6 +159,22 @@ class VFS:
     def get(self, rel):
         return self.files.get(rel.replace('\\', '/').lower())
 
+    def addon_sliders(self):
+        """Slider names that BodySlide add-on projects already give to each base project."""
+        out = {}
+        for real, mod, rel in self.slider_sets():
+            try:
+                t = open(real, encoding='utf-8-sig', errors='replace').read()
+            except Exception:
+                continue
+            if '<SliderSetAddOn' not in t:
+                continue
+            for m in re.finditer(r'<SliderSetAddOn [^>]*>(.*?)</SliderSetAddOn>', t, re.S):
+                b = re.search(r'<BaseProject [^>]*ProjectName="([^"]*)"', m.group(1))
+                if b:
+                    out.setdefault(html.unescape(b.group(1)), set()).update(re.findall(r'<Slider name="([^"]*)"', m.group(1)))
+        return out
+
     def slider_sets(self):
         for k, v in sorted(self.files.items()):
             if k.startswith('calientetools/bodyslide/slidersets/') and k.endswith('.osp'):
@@ -205,10 +221,10 @@ def load_body(vfs):
 def safe_name(s):
     return re.sub(r'[<>:"/\\|?*]', '_', s)
 
-def convert_set(block, setname, body, vfs, log):
+def convert_set(block, setname, body, vfs, log, addons={}):
     pos, tree, bsl, hdr = body
     folder = tag(block, 'DataFolder'); src = tag(block, 'SourceFile')
-    have = {m.group(1) for m in SLIDER_RE.finditer(block)}
+    have = {m.group(1) for m in SLIDER_RE.finditer(block)} | addons.get(setname, set())
     known = {n for n, _, _ in bsl}
     if len(have) < 15:
         return None, 'too few sliders'
@@ -290,6 +306,9 @@ def main():
     body = load_body(vfs)
     print('Body: %d sliders\n' % len(body[2]))
 
+    addons = vfs.addon_sliders()
+    if addons:
+        print('Add-on projects found for %d base projects (their sliders are left alone)\n' % len(addons))
     if os.path.isdir(out_root):
         shutil.rmtree(out_root)
     logf = open(os.path.join(here, 'necoco_converter.log'), 'w', encoding='utf-8')
@@ -309,7 +328,7 @@ def main():
             if any(s in low for s in skip_p) or (only_p and not any(s in low for s in only_p)):
                 continue
             try:
-                res, why = convert_set(m.group(0), setname, body, vfs, log)
+                res, why = convert_set(m.group(0), setname, body, vfs, log, addons)
             except Exception as e:
                 log('[fail] %s (%s): %s' % (setname, mod, e)); failed += 1; continue
             if res is None:
