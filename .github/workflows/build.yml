@@ -2,6 +2,9 @@ name: Compilar CorpseFarts
 
 on:
   push:
+    paths-ignore:
+      - 'tools/**'
+      - '.github/workflows/necoco.yml'
   workflow_dispatch:
 
 jobs:

@@ -1,0 +1,32 @@
+name: Necoco Converter
+
+on:
+  push:
+    paths:
+      - 'tools/necoco_converter/**'
+      - '.github/workflows/necoco.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Instalar
+        run: pip install numpy scipy pyinstaller
+      - name: Compilar exe
+        working-directory: tools/necoco_converter
+        run: pyinstaller --onefile --console --name NecocoConverter necoco_converter.py
+      - name: Probar que arranca
+        working-directory: tools/necoco_converter/dist
+        shell: bash
+        run: |
+          echo | ./NecocoConverter.exe
+          test -f necoco_converter.ini && rm necoco_converter.ini
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NecocoConverter
+          path: tools/necoco_converter/dist/NecocoConverter.exe
