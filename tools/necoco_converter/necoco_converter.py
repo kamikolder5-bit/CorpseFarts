@@ -7,7 +7,7 @@ import os, re, sys, html, struct, shutil, time, configparser, traceback
 import numpy as np
 from scipy.spatial import cKDTree
 
-VERSION = "1.2"
+VERSION = "1.3"
 K = 8            # body vertices blended per outfit vertex
 NEAR, FAR = 2.0, 12.0  # full movement within NEAR units of the body, fading to none at FAR
 MIN_KNOWN = 0.4  # share of an outfit's sliders that must be body sliders for it to count as a UBE outfit
@@ -314,7 +314,7 @@ def main():
     logf = open(os.path.join(here, 'necoco_converter.log'), 'w', encoding='utf-8')
     def log(s):
         print(s); logf.write(s + '\n')
-    done = skipped = failed = 0; t0 = time.time()
+    done = skipped = failed = 0; t0 = time.time(); converted = []
     for real, mod, rel in vfs.slider_sets():
         if mod.lower() in vfs.skip_mods:
             continue
@@ -337,7 +337,7 @@ def main():
             out = out.replace(m.group(0), new, 1); changed = True
             for f in folders:
                 writes.append((os.path.join(out_root, data_path(f, osd_name)), hdr, recs))
-            done += 1
+            done += 1; converted.append(setname)
             log('[ok]   %s (%s): %s' % (setname, mod, why))
         if changed:
             dst = os.path.join(out_root, rel)
@@ -345,6 +345,13 @@ def main():
             open(dst, 'w', encoding='utf-8', newline='').write(out)
             for p, hdr, recs in writes:
                 write_osd(p, hdr, recs)
+    if converted:   # a BodySlide group so the converted projects are easy to find and batch build
+        gx = '<?xml version="1.0" encoding="UTF-8"?>\n<SliderGroups>\n    <Group name="Necoco Converted">\n'
+        gx += ''.join('        <Member name="%s"/>\n' % html.escape(n, True) for n in sorted(set(converted)))
+        gx += '    </Group>\n</SliderGroups>\n'
+        gp = os.path.join(out_root, 'CalienteTools', 'BodySlide', 'SliderGroups', 'Necoco Converted.xml')
+        os.makedirs(os.path.dirname(gp), exist_ok=True)
+        open(gp, 'w', encoding='utf-8').write(gx)
     log('\nDone in %.0f s: %d converted, %d skipped, %d failed.' % (time.time() - t0, done, skipped, failed))
     log('Output mod: %s' % out_root)
     log('Next: refresh MO2 (F5), enable "%s" at the BOTTOM of the left pane, then BodySlide Batch Build with Build Morphs, then PGPatcher.' % outmod)
