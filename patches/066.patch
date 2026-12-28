@@ -1,6 +1,6 @@
 diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
 --- a/lc/Menu.cpp	2026-12-26 04:55:05.112032531 -0500
-+++ b/lc/Menu.cpp	2026-12-27 16:12:19.933765328 -0500
++++ b/lc/Menu.cpp	2026-12-27 20:51:20.401603883 -0500
 @@ -6,6 +6,7 @@
  
  #include "Settings.h"
@@ -187,7 +187,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		logger::info("Menu registered");
 diff -ruN pa/lc/Settings.h pb/lc/Settings.h
 --- a/lc/Settings.h	2026-12-26 04:55:05.112043451 -0500
-+++ b/lc/Settings.h	2026-12-27 16:12:19.933613583 -0500
++++ b/lc/Settings.h	2026-12-27 20:51:20.401427664 -0500
 @@ -3,6 +3,7 @@
  
  // Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
@@ -268,7 +268,7 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
  		float hoursLeftCompliment = 0, hoursLeftFood = 0, hoursLeftWeapon = 0, hoursLeftInsult = 0, hoursLeftMock = 0, hoursLeftNeeds = 0;
 diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 --- a/lc/main.cpp	2026-12-26 04:55:05.111988115 -0500
-+++ b/lc/main.cpp	2026-12-27 16:12:19.933779428 -0500
++++ b/lc/main.cpp	2026-12-27 20:51:20.401618788 -0500
 @@ -12,6 +12,20 @@
  
  #include "Settings.h"
@@ -900,7 +900,33 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  
-@@ -1374,15 +1886,178 @@
+@@ -1323,6 +1835,25 @@
+ 		AddLog("Grimoire given straight to the player (no boss chest)");
+ 	}
+ 
++	void DiagDialogueTick()
++	{
++		static RE::FormID last = 0;
++		auto              mtm = RE::MenuTopicManager::GetSingleton();
++		if (!mtm) {
++			return;
++		}
++		RE::FormID cur = 0;
++		if (mtm->currentTopicInfo) cur = mtm->currentTopicInfo->GetFormID();
++		else if (mtm->lastTopicInfo) cur = mtm->lastTopicInfo->GetFormID();
++		if (cur && cur != last) {
++			last = cur;
++			auto spk = mtm->speaker.get();
++			auto info = RE::TESForm::LookupByID<RE::TESTopicInfo>(cur);
++			logger::info("[diag] menu line: speaker {} info {:08X} topic {:08X}", spk && spk->GetName() ? spk->GetName() : "?", cur,
++				info && info->parentTopic ? info->parentTopic->GetFormID() : 0);
++		}
++	}
++
+ 	void GrimoireDialogueTick()
+ 	{
+ 		if (g_gq != 20 || !g_grimInfo) {
+@@ -1374,15 +1905,183 @@
  	}
  
  	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
@@ -1021,6 +1047,11 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		RE::BSEventNotifyControl ProcessEvent(const RE::TESTopicInfoEvent* e, RE::BSTEventSource<RE::TESTopicInfoEvent>*) override
 +		{
 +			// Begin (0) or end (1): a line with no sound file may never send its end event.
++			if (e && e->topicInfoFormID) {
++				auto        spk = e->speakerRef.get();
++				const char* nm = spk ? spk->GetName() : "?";
++				logger::info("[diag] topic event: speaker {} info {:08X} type {}", nm ? nm : "?", e->topicInfoFormID, e->type);
++			}
 +			if (e && e->type <= 1 && e->topicInfoFormID) {
 +				const auto id = e->topicInfoFormID;
 +				SKSE::GetTaskInterface()->AddTask([id]() { OnVoiceLine(id); });
@@ -1082,7 +1113,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			ApplyGrowthNow();
  		}
  		const bool now = IsFollower(a);
-@@ -1403,6 +2078,9 @@
+@@ -1403,6 +2102,9 @@
  				g_powerUnlocked = true;
  				unlockedNow = true;
  			}
@@ -1092,7 +1123,12 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (unlockedNow) {
  			AddLog("Loona joined you: Call Loona unlocked");
-@@ -1421,6 +2099,8 @@
+@@ -1417,10 +2119,13 @@
+ 		}
+ 		GrimoirePlaceTick();
+ 		GrimoireDialogueTick();
++		DiagDialogueTick();
+ 		if (g_gq == 0 && now && (!LC::skyrimNet || !g_skyrimNet) && g_affinity >= static_cast<float>(LC::grimoireMinAff.load())) {
  			StartGrimoire();  // no SkyrimNet to bring it up: she tells you on her own
  		}
  		RandomFormTick(a);
@@ -1101,7 +1137,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		FartTick(a);
  	}
  
-@@ -1640,6 +2320,17 @@
+@@ -1640,6 +2345,17 @@
  		s->WriteRecordData(g_lastRndFart);
  		s->WriteRecordData(g_soiledAt);
  		s->WriteRecordData(static_cast<std::uint8_t>(g_soiled));
@@ -1119,7 +1155,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void ResetState()
-@@ -1666,6 +2357,15 @@
+@@ -1666,6 +2382,15 @@
  		g_lastRoll = -1e9f;
  		g_lastFartOrder = g_lastRndFart = g_soiledAt = -1e9f;
  		g_soiled = false;
@@ -1135,7 +1171,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void OnLoad(SKSE::SerializationInterface* s)
-@@ -1735,6 +2435,29 @@
+@@ -1735,6 +2460,29 @@
  				s->ReadRecordData(so);
  				g_soiled = so != 0;
  			}
@@ -1165,7 +1201,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  	}
  
-@@ -1761,8 +2484,31 @@
+@@ -1761,8 +2509,35 @@
  		logger::info("Loona: human npc {} human ref {} holding marker {} form power {}", g_humanNpc != nullptr, g_humanRef != nullptr, g_holdMarker != nullptr, g_formSpell != nullptr);
  		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
  		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
@@ -1179,6 +1215,10 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +			g_dialogueFollower = RE::TESForm::LookupByID<RE::TESQuest>(kDialogueFollower);
 +		}
 +		logger::info("Follower slot: {}", g_followScript);
++		if (g_npc) {
++			auto vt = g_npc->voiceType;
++			logger::info("[diag] Loona voice type: {:08X} {}", vt ? vt->GetFormID() : 0, vt ? vt->GetFormEditorID() : "");
++		}
  		g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
 +		g_affGlobal = dh->LookupForm<RE::TESGlobal>(kAffinityGlobal, kLoonaFile);
 +		g_voiceGlobal = dh->LookupForm<RE::TESGlobal>(kVoiceGlobal, kLoonaFile);
@@ -1198,7 +1238,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
  		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
  		g_fbr = REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
-@@ -1776,6 +2522,8 @@
+@@ -1776,6 +2551,8 @@
  			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
@@ -1207,7 +1247,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (auto ui = RE::UI::GetSingleton()) {
  			ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
-@@ -1813,6 +2561,10 @@
+@@ -1813,6 +2590,10 @@
  			LC::ApplyCallPower();
  			LC::ApplyNoTraps();
  			SNRegisterAll();
@@ -1218,7 +1258,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			break;
  		default:
  			break;
-@@ -1869,11 +2621,15 @@
+@@ -1869,11 +2650,15 @@
  		{ "iFartMinAffinity", &LC::fartOrderMin, -100, 100 }, { "iFartOrderHours", &LC::cdFartOrderH, 0, 72 }, { "iFartOrderAccidentPct", &LC::fartOrderAccPct, 0, 100 },
  		{ "iRandomFartHours", &LC::rndFartHours, 1, 168 }, { "iRandomFartPct", &LC::rndFartPct, 0, 100 }, { "iRandomAccidentPct", &LC::rndAccPct, 0, 100 },
  		{ "iAutoCleanHours", &LC::autoCleanHours, 0, 72 },
@@ -1234,7 +1274,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	};
  }
  
-@@ -1910,6 +2666,14 @@
+@@ -1910,6 +2695,14 @@
  		s.shortFarts = g_shortFarts;
  		s.longFarts = g_longFarts;
  		s.soiled = g_soiled;
@@ -1249,7 +1289,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		s.log = g_log;
  		return s;
  	}
-@@ -1921,8 +2685,10 @@
+@@ -1921,8 +2714,10 @@
  				std::scoped_lock l(g_lock);
  				g_affinity = 0.0f;
  				g_gained = g_lost = 0;
@@ -1261,7 +1301,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			AddLog("Affinity reset to 0");
  		});
  	}
-@@ -1949,14 +2715,14 @@
+@@ -1949,14 +2744,14 @@
  				return;
  			}
  			const int  mode = callPowerMode.load();
@@ -1278,7 +1318,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				if (wantForm && !player->HasSpell(g_formSpell)) {
  					player->AddSpell(g_formSpell);
  				} else if (!wantForm && player->HasSpell(g_formSpell)) {
-@@ -2042,6 +2808,72 @@
+@@ -2042,6 +2837,72 @@
  
  	void TestPopup(int a_kind) { ShowPopup(a_kind); }
  
@@ -1351,7 +1391,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	bool IsHuman() { return g_human.load(); }
  	bool HumanFormReady() { return FormsReady(); }
  	void RequestFormChange()
-@@ -2122,12 +2954,24 @@
+@@ -2122,12 +2983,24 @@
  	{
  		std::ifstream f(kIniPath);
  		std::string   line;
@@ -1376,7 +1416,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			int        v = 0;
  			try {
  				v = std::stoi(Trim(line.substr(eq + 1)));
-@@ -2141,6 +2985,13 @@
+@@ -2141,6 +3014,13 @@
  				if (k == s.key) *s.value = v != 0;
  			}
  		}
@@ -1390,7 +1430,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void SaveSettings()
-@@ -2151,6 +3002,8 @@
+@@ -2151,6 +3031,8 @@
  			return;
  		}
  		f << "[Loona Companion]\n";
