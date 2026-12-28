@@ -1,6 +1,6 @@
 diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
 --- a/lc/Menu.cpp	2026-12-26 04:55:05.112032531 -0500
-+++ b/lc/Menu.cpp	2026-12-27 20:51:20.401603883 -0500
++++ b/lc/Menu.cpp	2026-12-27 21:06:57.694162395 -0500
 @@ -6,6 +6,7 @@
  
  #include "Settings.h"
@@ -187,7 +187,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		logger::info("Menu registered");
 diff -ruN pa/lc/Settings.h pb/lc/Settings.h
 --- a/lc/Settings.h	2026-12-26 04:55:05.112043451 -0500
-+++ b/lc/Settings.h	2026-12-27 20:51:20.401427664 -0500
++++ b/lc/Settings.h	2026-12-27 21:06:57.693922632 -0500
 @@ -3,6 +3,7 @@
  
  // Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
@@ -268,7 +268,7 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
  		float hoursLeftCompliment = 0, hoursLeftFood = 0, hoursLeftWeapon = 0, hoursLeftInsult = 0, hoursLeftMock = 0, hoursLeftNeeds = 0;
 diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 --- a/lc/main.cpp	2026-12-26 04:55:05.111988115 -0500
-+++ b/lc/main.cpp	2026-12-27 20:51:20.401618788 -0500
++++ b/lc/main.cpp	2026-12-27 21:06:57.694177713 -0500
 @@ -12,6 +12,20 @@
  
  #include "Settings.h"
@@ -900,10 +900,12 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  
-@@ -1323,6 +1835,25 @@
+@@ -1323,6 +1835,29 @@
  		AddLog("Grimoire given straight to the player (no boss chest)");
  	}
  
++	void OnVoiceLine(RE::FormID a_info);
++
 +	void DiagDialogueTick()
 +	{
 +		static RE::FormID last = 0;
@@ -920,13 +922,15 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +			auto info = RE::TESForm::LookupByID<RE::TESTopicInfo>(cur);
 +			logger::info("[diag] menu line: speaker {} info {:08X} topic {:08X}", spk && spk->GetName() ? spk->GetName() : "?", cur,
 +				info && info->parentTopic ? info->parentTopic->GetFormID() : 0);
++			// her lines may be shown without the game running them: act on what the menu shows
++			OnVoiceLine(cur);
 +		}
 +	}
 +
  	void GrimoireDialogueTick()
  	{
  		if (g_gq != 20 || !g_grimInfo) {
-@@ -1374,15 +1905,183 @@
+@@ -1374,15 +1909,180 @@
  	}
  
  	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
@@ -1008,9 +1012,6 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		}
 +		static const char* kNames[] = { "recruit", "follow", "wait", "trade", "favor", "dismiss" };
 +		logger::info("Voice line done: {} ({:08X})", kNames[which], a_info);
-+		if (std::string_view(g_followScript) == "LoonaFollow") {
-+			return;  // her esp's line fragments (LoonaTIF) do the follower actions
-+		}
 +		switch (which) {
 +		case 0: Recruit(a); break;
 +		case 1: FollowerCall("FollowerFollow", false); break;
@@ -1113,7 +1114,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			ApplyGrowthNow();
  		}
  		const bool now = IsFollower(a);
-@@ -1403,6 +2102,9 @@
+@@ -1403,6 +2103,9 @@
  				g_powerUnlocked = true;
  				unlockedNow = true;
  			}
@@ -1123,7 +1124,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (unlockedNow) {
  			AddLog("Loona joined you: Call Loona unlocked");
-@@ -1417,10 +2119,13 @@
+@@ -1417,10 +2120,13 @@
  		}
  		GrimoirePlaceTick();
  		GrimoireDialogueTick();
@@ -1137,7 +1138,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		FartTick(a);
  	}
  
-@@ -1640,6 +2345,17 @@
+@@ -1640,6 +2346,17 @@
  		s->WriteRecordData(g_lastRndFart);
  		s->WriteRecordData(g_soiledAt);
  		s->WriteRecordData(static_cast<std::uint8_t>(g_soiled));
@@ -1155,7 +1156,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void ResetState()
-@@ -1666,6 +2382,15 @@
+@@ -1666,6 +2383,15 @@
  		g_lastRoll = -1e9f;
  		g_lastFartOrder = g_lastRndFart = g_soiledAt = -1e9f;
  		g_soiled = false;
@@ -1171,7 +1172,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void OnLoad(SKSE::SerializationInterface* s)
-@@ -1735,6 +2460,29 @@
+@@ -1735,6 +2461,29 @@
  				s->ReadRecordData(so);
  				g_soiled = so != 0;
  			}
@@ -1201,7 +1202,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  	}
  
-@@ -1761,8 +2509,35 @@
+@@ -1761,8 +2510,35 @@
  		logger::info("Loona: human npc {} human ref {} holding marker {} form power {}", g_humanNpc != nullptr, g_humanRef != nullptr, g_holdMarker != nullptr, g_formSpell != nullptr);
  		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
  		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
@@ -1238,7 +1239,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
  		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
  		g_fbr = REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
-@@ -1776,6 +2551,8 @@
+@@ -1776,6 +2552,8 @@
  			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
@@ -1247,7 +1248,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (auto ui = RE::UI::GetSingleton()) {
  			ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
-@@ -1813,6 +2590,10 @@
+@@ -1813,6 +2591,10 @@
  			LC::ApplyCallPower();
  			LC::ApplyNoTraps();
  			SNRegisterAll();
@@ -1258,7 +1259,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			break;
  		default:
  			break;
-@@ -1869,11 +2650,15 @@
+@@ -1869,11 +2651,15 @@
  		{ "iFartMinAffinity", &LC::fartOrderMin, -100, 100 }, { "iFartOrderHours", &LC::cdFartOrderH, 0, 72 }, { "iFartOrderAccidentPct", &LC::fartOrderAccPct, 0, 100 },
  		{ "iRandomFartHours", &LC::rndFartHours, 1, 168 }, { "iRandomFartPct", &LC::rndFartPct, 0, 100 }, { "iRandomAccidentPct", &LC::rndAccPct, 0, 100 },
  		{ "iAutoCleanHours", &LC::autoCleanHours, 0, 72 },
@@ -1274,7 +1275,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	};
  }
  
-@@ -1910,6 +2695,14 @@
+@@ -1910,6 +2696,14 @@
  		s.shortFarts = g_shortFarts;
  		s.longFarts = g_longFarts;
  		s.soiled = g_soiled;
@@ -1289,7 +1290,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		s.log = g_log;
  		return s;
  	}
-@@ -1921,8 +2714,10 @@
+@@ -1921,8 +2715,10 @@
  				std::scoped_lock l(g_lock);
  				g_affinity = 0.0f;
  				g_gained = g_lost = 0;
@@ -1301,7 +1302,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			AddLog("Affinity reset to 0");
  		});
  	}
-@@ -1949,14 +2744,14 @@
+@@ -1949,14 +2745,14 @@
  				return;
  			}
  			const int  mode = callPowerMode.load();
@@ -1318,7 +1319,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				if (wantForm && !player->HasSpell(g_formSpell)) {
  					player->AddSpell(g_formSpell);
  				} else if (!wantForm && player->HasSpell(g_formSpell)) {
-@@ -2042,6 +2837,72 @@
+@@ -2042,6 +2838,72 @@
  
  	void TestPopup(int a_kind) { ShowPopup(a_kind); }
  
@@ -1391,7 +1392,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	bool IsHuman() { return g_human.load(); }
  	bool HumanFormReady() { return FormsReady(); }
  	void RequestFormChange()
-@@ -2122,12 +2983,24 @@
+@@ -2122,12 +2984,24 @@
  	{
  		std::ifstream f(kIniPath);
  		std::string   line;
@@ -1416,7 +1417,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			int        v = 0;
  			try {
  				v = std::stoi(Trim(line.substr(eq + 1)));
-@@ -2141,6 +3014,13 @@
+@@ -2141,6 +3015,13 @@
  				if (k == s.key) *s.value = v != 0;
  			}
  		}
@@ -1430,7 +1431,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void SaveSettings()
-@@ -2151,6 +3031,8 @@
+@@ -2151,6 +3032,8 @@
  			return;
  		}
  		f << "[Loona Companion]\n";
