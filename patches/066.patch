@@ -1,6 +1,6 @@
 diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
 --- a/lc/Menu.cpp	2026-12-26 04:55:05.112032531 -0500
-+++ b/lc/Menu.cpp	2026-12-28 00:44:10.874120840 -0500
++++ b/lc/Menu.cpp	2026-12-28 08:28:41.567263734 -0500
 @@ -6,6 +6,7 @@
  
  #include "Settings.h"
@@ -9,7 +9,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  #include <format>
  
  namespace logger = SKSE::log;
-@@ -62,12 +63,25 @@
+@@ -62,12 +63,30 @@
  		ImGui::TextDisabled("-100 hostile | -25 guarded | 25 warming up | 60 loyal | 80+ tells her stories");
  		ImGui::Text("Today: +%d of %d   |   -%d of %d", s.gainedToday, LC::capGainPerDay.load(), s.lostToday, LC::capLossPerDay.load());
  		ImGui::Text("Traveling with you: %s", s.follower ? "yes" : "no");
@@ -19,6 +19,11 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
 +			} else {
 +				ImGui::TextDisabled("Affinity lock at %d: not reached yet.", LC::affLockAt.load());
 +			}
++		}
++		if (LC::terrorOn) {
++			ImGui::SeparatorText("Terror");
++			const std::string tov = std::format("{} / 100  -  {}", s.terror, LC::TerrorName(s.terror));
++			ImGui::ProgressBar(static_cast<float>(s.terror) / 100.0f, ImVec2(-1, 0), tov.c_str());
 +		}
 +		if (s.iActionsFound) {
 +			ImGui::Text("Drunk (iActions): %s%s", s.drunk ? "yes" : "no", s.drunkSwapped ? " - changed form" : "");
@@ -35,7 +40,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		Left("Insult", s.hoursLeftInsult);
  		Left("Called a dog / mocked looks", s.hoursLeftMock);
  		if (s.pnoFound) {
-@@ -142,6 +156,27 @@
+@@ -142,6 +161,27 @@
  		}
  		ImGui::TextDisabled("Only after the grimoire quest. Never in combat, and the time between changes still applies.");
  
@@ -63,7 +68,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		ImGui::SeparatorText("Combat style");
  		int style = LC::combatStyle.load();
  		bool changed = false;
-@@ -220,6 +255,37 @@
+@@ -220,6 +260,37 @@
  
  		ImGui::SeparatorText("Affinity");
  		Check(LC::affinityOn, "Enable affinity##af");
@@ -101,7 +106,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  
  		ImGui::SeparatorText("Heart popups");
  		Check(LC::popups, "Show heart popups##pp");
-@@ -252,6 +318,25 @@
+@@ -252,6 +323,25 @@
  		Slider("Compliment (SkyrimNet)##r3", LC::amtCompliment, 0, 10, "%+d");
  		Slider("Gift: food or drink##r4", LC::amtFood, 0, 10, "%+d");
  		Slider("Gift: two-handed weapon##r5", LC::amtWeapon, 0, 10, "%+d");
@@ -127,7 +132,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		ImGui::SeparatorText("Lowers affinity");
  		Slider("You hit her##r6", LC::amtHit, -20, 0, "%+d");
  		Slider("Insult / mockery (SkyrimNet)##r7", LC::amtInsult, -20, 0, "%+d");
-@@ -271,6 +356,7 @@
+@@ -271,6 +361,7 @@
  		Slider("Compliment##c3", LC::cdComplimentH, 0, 72, "%d hours");
  		Slider("Food or drink gift##c4", LC::cdFoodH, 0, 72, "%d hours");
  		Slider("Two-handed weapon gift##c5", LC::cdWeaponDays, 0, 60, "%d days");
@@ -135,7 +140,60 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		Slider("Insult##c6", LC::cdInsultH, 0, 72, "%d hours");
  		Slider("Called a dog / mocked looks##c7", LC::cdMockLooksH, 0, 72, "%d hours");
  		Slider("Hits close together count once##c8", LC::hitMergeSec, 0, 60, "%d s (real)");
-@@ -330,6 +416,42 @@
+@@ -294,9 +385,52 @@
+ 		if (ImGui::Button("Ask her to pee")) LC::OrderPee();
+ 		ImGui::SameLine();
+ 		if (ImGui::Button("Tell her to wet herself")) LC::OrderWetSelf();
++		ImGui::SameLine();
++		if (ImGui::Button("Tell her to soil herself")) LC::OrderSoil();
++		Slider("Soil herself on command: min affinity##n4", LC::soilMinAffinity, 0, 100);
++		if (LC::terrorOn) ImGui::TextDisabled("With Terror on, enough fear also makes her obey (see Terror).");
+ 		ImGui::TextDisabled("Below the minimum she refuses (and it costs a little affinity).");
+ 	}
+ 
++	// ---- Terror
++	void __stdcall RenderTerror()
++	{
++		const auto s = LC::GetStatus();
++		Check(LC::terrorOn, "Enable terror##te");
++		ImGui::TextDisabled("A hidden fear of you, separate from affinity. Off: nothing here does anything.");
++		if (!LC::terrorOn) return;
++		if (!s.terrorGlobalFound) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "LoonaTerror global not in her esp: no terrified voice lines.");
++		const std::string tov = std::format("{} / 100  -  {}", s.terror, LC::TerrorName(s.terror));
++		ImGui::ProgressBar(static_cast<float>(s.terror) / 100.0f, ImVec2(-1, 0), tov.c_str());
++		if (ImGui::Button("Reset terror")) LC::ResetTerror();
++		ImGui::SeparatorText("What scares her");
++		Slider("Only builds at affinity or lower##t1", LC::terrorMaxAff, -100, 0, "%d");
++		Slider("Threat / mistreatment (SkyrimNet)##t2", LC::terrorThreat, 0, 50, "+%d");
++		Slider("Threat also costs affinity##t3", LC::amtThreat, -20, 0, "%+d");
++		Slider("Threat cooldown##t4", LC::cdThreatH, 0, 24, "%d hours");
++		Slider("You hit her##t5", LC::terrorHit, 0, 30, "+%d");
++		ImGui::SeparatorText("What calms her");
++		Slider("Lost per day on its own##t6", LC::terrorDecayDay, 0, 50, "-%d");
++		Slider("You comfort her (SkyrimNet)##t7", LC::terrorComfort, 0, 50, "-%d");
++		Slider("Comfort cooldown##t8", LC::cdComfortH, 0, 24, "%d hours");
++		ImGui::SeparatorText("Fear accidents (after a scare)");
++		Slider("Only at terror##t9", LC::terrorAccMin, 0, 100, "%d+");
++		Slider("Accident chance##t10", LC::terrorAccPct, 0, 100, "%d%%");
++		Slider("Cooldown##t11", LC::cdTerrorAccH, 0, 48, "%d hours");
++		Slider("She can soil herself at terror##t12", LC::terrorSoilMin, 0, 100, "%d+");
++		Slider("Share of accidents that soil##t13", LC::terrorSoilPct, 0, 100, "%d%%");
++		ImGui::SeparatorText("Obeys out of fear at terror");
++		ImGui::TextDisabled("Either enough affinity or enough terror is enough.");
++		Slider("Fart##t14", LC::terrorFart, 0, 100, "%d+");
++		Slider("Pee##t15", LC::terrorPee, 0, 100, "%d+");
++		Slider("Wet herself##t16", LC::terrorWet, 0, 100, "%d+");
++		Slider("Soil herself##t17", LC::terrorSoil, 0, 100, "%d+");
++		Slider("Breaks down crying (SkyrimNet)##t18", LC::terrorCry, 0, 100, "%d+");
++		ImGui::SeparatorText("Other");
++		Slider("Grimoire quest blocked at terror##t19", LC::terrorBlockGrimoire, 0, 100, "%d+");
++		ImGui::TextDisabled("At terror 50+ she uses her terrified voice lines instead of her normal ones.");
++	}
++
+ 	// ---- Farts
+ 	void __stdcall RenderFarts()
+ 	{
+@@ -330,6 +464,42 @@
  		if (s.soiled && ImGui::Button("Clean her now")) LC::CleanNow();
  	}
  
@@ -178,17 +236,18 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  	// ---- SkyrimNet
  	void __stdcall RenderSkyrimNet()
  	{
-@@ -376,6 +498,7 @@
+@@ -376,6 +546,8 @@
  		SKSEMenuFramework::AddSectionItem("Cooldowns & Limits", RenderLimits);
  		SKSEMenuFramework::AddSectionItem("Needs (PNO)", RenderNeeds);
  		SKSEMenuFramework::AddSectionItem("Farts", RenderFarts);
++		SKSEMenuFramework::AddSectionItem("Terror", RenderTerror);
 +		SKSEMenuFramework::AddSectionItem("Quests", RenderQuests);
  		SKSEMenuFramework::AddSectionItem("SkyrimNet", RenderSkyrimNet);
  		SKSEMenuFramework::AddSectionItem("Log", RenderLog);
  		logger::info("Menu registered");
 diff -ruN pa/lc/Settings.h pb/lc/Settings.h
 --- a/lc/Settings.h	2026-12-26 04:55:05.112043451 -0500
-+++ b/lc/Settings.h	2026-12-28 00:44:10.874097629 -0500
++++ b/lc/Settings.h	2026-12-28 08:28:41.567141166 -0500
 @@ -3,6 +3,7 @@
  
  // Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
@@ -257,7 +316,33 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
  	// ---- SkyrimNet
  	inline std::atomic<bool> skyrimNet{ true };
  	inline std::atomic<bool> skyrimNetActions{ true };
-@@ -122,6 +159,10 @@
+@@ -91,6 +128,25 @@
+ 	inline std::atomic<int>  grimoireMinAff{ 25 };   // affinity needed for the grimoire quest
+ 	inline std::atomic<int>  grimoireReward{ 15 };   // affinity reward
+ 
++	// terror: a hidden 0-100 value, independent of affinity. It only builds while affinity is at or below terrorMaxAff.
++	inline std::atomic<bool> terrorOn{ false };
++	inline std::atomic<int>  terrorMaxAff{ -50 };     // terror can only rise at this affinity or lower
++	inline std::atomic<int>  amtThreat{ -5 };         // affinity lost when you threaten her (always)
++	inline std::atomic<int>  terrorThreat{ 12 };      // terror from a threat / mistreatment (SkyrimNet)
++	inline std::atomic<int>  terrorHit{ 6 };          // terror from a hit
++	inline std::atomic<int>  cdThreatH{ 2 };          // in-game hours between counted threats
++	inline std::atomic<int>  terrorDecayDay{ 5 };     // terror lost per in-game day on its own
++	inline std::atomic<int>  terrorComfort{ 8 };      // terror lost when you comfort her (SkyrimNet)
++	inline std::atomic<int>  cdComfortH{ 4 };
++	inline std::atomic<int>  terrorAccMin{ 30 };      // no fear accidents below this terror
++	inline std::atomic<int>  terrorAccPct{ 20 };      // chance of an accident after a scare
++	inline std::atomic<int>  terrorSoilMin{ 70 };     // soiling (instead of wetting) only at this terror or higher
++	inline std::atomic<int>  terrorSoilPct{ 30 };     // share of accidents that soil, when allowed
++	inline std::atomic<int>  cdTerrorAccH{ 6 };       // in-game hours between fear accidents
++	inline std::atomic<int>  terrorFart{ 30 }, terrorPee{ 40 }, terrorWet{ 50 }, terrorCry{ 40 }, terrorSoil{ 50 };
++	inline std::atomic<int>  soilMinAffinity{ 95 };   // soil herself on command by affinity alone
++	inline std::atomic<int>  terrorBlockGrimoire{ 50 };  // the grimoire quest never starts at this terror or higher
++
+ 	struct Growth
+ 	{
+ 		int level = 1;
+@@ -122,8 +178,14 @@
  		int   gainedToday = 0;
  		int   lostToday = 0;
  		bool  fbrFound = false, soiled = false;
@@ -267,10 +352,24 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
 +		float hoursLeftFav = 0;
  		int   shortFarts = 0, longFarts = 0;
  		float hoursLeftFart = 0;
++		int   terror = 0;
++		bool  terrorGlobalFound = false;
  		float hoursLeftCompliment = 0, hoursLeftFood = 0, hoursLeftWeapon = 0, hoursLeftInsult = 0, hoursLeftMock = 0, hoursLeftNeeds = 0;
+ 		std::deque<std::string> log;
+ 	};
+@@ -136,6 +198,9 @@
+ 	void        OrderPee();
+ 	void        OrderWetSelf();
+ 	void        OrderFart();
++	void        OrderSoil();
++	void        ResetTerror();
++	const char* TerrorName(int a_terror);
+ 	void        CleanNow();
+ 	void        TestPopup(int a_kind);
+ 
 diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 --- a/lc/main.cpp	2026-12-26 04:55:05.111988115 -0500
-+++ b/lc/main.cpp	2026-12-28 00:44:10.874134730 -0500
++++ b/lc/main.cpp	2026-12-28 08:28:41.567358859 -0500
 @@ -12,6 +12,18 @@
  
  #include "Settings.h"
@@ -290,7 +389,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  namespace logger = SKSE::log;
  using namespace std::chrono_literals;
  
-@@ -24,10 +36,45 @@
+@@ -24,10 +36,46 @@
  	constexpr RE::FormID kLightFoot = 0x5820C;
  	constexpr RE::FormID kCurrentFollowerFaction = 0x5C84E;
  	constexpr RE::FormID kDialogueFollower = 0x750BA;
@@ -299,7 +398,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	constexpr RE::FormID kPNOConfigQuest = 0x87C;
  	constexpr std::uint32_t kSaveID = 'LOON';
 -	constexpr std::uint32_t kSaveVersion = 7;
-+	constexpr std::uint32_t kSaveVersion = 9;
++	constexpr std::uint32_t kSaveVersion = 10;
 +	// quest "A Way Home"
 +	constexpr RE::FormID kWHQuest = 0x8A8;
 +	constexpr RE::FormID kWHVorhenn = 0x8A9;
@@ -320,6 +419,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +	// voice pack (follower dialogue) in her esp
 +	constexpr RE::FormID kAffinityGlobal = 0x847;
 +	constexpr RE::FormID kVoiceGlobal = 0x848;
++	constexpr RE::FormID kTerrorGlobal = 0x8F1;
 +	constexpr RE::FormID kTopicRecruit = 0x84C;
 +	constexpr RE::FormID kTopicFollow = 0x84D;
 +	constexpr RE::FormID kTopicWait = 0x84E;
@@ -337,11 +437,12 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	// human form: a separate NPC that waits disabled in her own holding cell
  	constexpr RE::FormID kHumanNPC = 0x817;
  	constexpr RE::FormID kHumanRef = 0x823;
-@@ -76,14 +123,37 @@
+@@ -76,14 +124,44 @@
  	void             GrimoireFound();
  	void             GrimoireCleared();
  	int              WeaponTier(RE::TESObjectWEAP* w);
 +	void             SyncGlobals();
++	void             SoilNow(RE::Actor* a, const std::string& a_log, const char* a_snKind, const std::string& a_snText);
 +	void             FollowerCall(const char* a_fn, bool a_args);
 +	void             WHNoteFound();
 +	void             StartWayHome(bool a_force);
@@ -349,6 +450,12 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	std::atomic<bool> g_human{ false };     // saved: which form is the active one
 +	RE::TESGlobal*    g_affGlobal = nullptr;
 +	RE::TESGlobal*    g_voiceGlobal = nullptr;
++	RE::TESGlobal*    g_terrorGlobal = nullptr;
++	float             g_terror = 0.0f;          // saved: hidden terror 0-100
++	std::int32_t      g_terrorDay = -1;         // saved: last day the daily decay ran
++	float             g_lastThreat = -1e9f;     // saved
++	float             g_lastComfort = -1e9f;    // saved
++	float             g_lastFearAcc = -1e9f;    // saved
 +	RE::FormID        g_topic[6] = {};      // recruit, follow, wait, trade, favor, dismiss
 +	RE::TESFaction*   g_drunkFaction = nullptr;
 +	RE::TESFaction*   g_passedOutFaction = nullptr;
@@ -376,7 +483,24 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	RE::TESQuest*    g_pnoQuest = nullptr;
  	bool             g_fearWet = false;
  	bool             g_skyrimNet = false;
-@@ -317,6 +387,7 @@
+@@ -255,6 +333,16 @@
+ 			"Loona only. Use when the player asks Loona to take on her human disguise or to go back to her hellhound form, or when Loona decides on her own to switch (to blend in among people, or to be her true self).", "Shift");
+ 		SNRegisterAction("LoonaFartsOnRequest",
+ 			"Loona only. Use when the player asks Loona to fart and she goes along with it.", "Fart");
++		{  // always registered; they do nothing while terror is off
++			SNRegisterAction("LoonaThreatened",
++				"Loona only. Use when the player threatens Loona, intimidates her, tells her what they will do to her if she disobeys, or mistreats or abuses her.", "Threat");
++			SNRegisterAction("LoonaComforted",
++				"Loona only. Use when the player sincerely comforts or reassures a frightened Loona, promising she is safe and won't be hurt.", "Comfort");
++			SNRegisterAction("LoonaCriesInFear",
++				"Loona only. Use when Loona, terrified of the player, breaks down crying after being yelled at, threatened or hurt.", "Cry");
++		}
++		SNRegisterAction("LoonaSoilsHerself",
++			"Loona only. Use when the player tells Loona to soil herself (poop in her clothes) right where she stands and she obeys.", "Soil");
+ 		SNRegisterAction("LoonaCleansHerself",
+ 			"Loona only. Use when Loona has soiled herself and either the player tells her to go clean up or she decides to do it herself.", "Clean");
+ 		logger::info("SkyrimNet decorator and actions registered");
+@@ -317,6 +405,7 @@
  		}
  		int   applied = 0;
  		float before = 0, after = 0;
@@ -384,7 +508,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		{
  			std::scoped_lock l(g_lock);
  			NewDayCheck();
-@@ -328,14 +399,27 @@
+@@ -328,14 +417,27 @@
  			}
  			before = g_affinity;
  			g_affinity = std::clamp(g_affinity + static_cast<float>(d), -100.0f, 100.0f);
@@ -413,7 +537,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			return 0;
  		}
  		AddLog(std::format("{} {:+d} -> {:.0f}", a_reason, applied, after));
-@@ -356,6 +440,54 @@
+@@ -356,6 +458,58 @@
  		return applied;
  	}
  
@@ -433,6 +557,10 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		}
 +		if (g_voiceGlobal) {
 +			g_voiceGlobal->value = LC::voiceOn ? 1.0f : 0.0f;
++		}
++		if (g_terrorGlobal) {
++			std::scoped_lock l(g_lock);
++			g_terrorGlobal->value = LC::terrorOn ? std::round(g_terror) : 0.0f;
 +		}
 +	}
 +
@@ -468,7 +596,179 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	bool CooldownDone(float& a_last, float a_hours)
  	{
  		std::scoped_lock l(g_lock);
-@@ -619,14 +751,14 @@
+@@ -438,11 +592,28 @@
+ 		vm->DispatchMethodCall(h, "PNO_UtilityScript", "WetSelf", args, cb);
+ 	}
+ 
+-	bool NeedsReady(int a_min)
++	// An order is allowed by affinity, or (when terror is on) by fear.
++	bool Allowed(int a_affMin, int a_terrorMin)
++	{
++		std::scoped_lock l(g_lock);
++		return static_cast<int>(g_affinity) >= a_affMin || (LC::terrorOn && static_cast<int>(g_terror) >= a_terrorMin);
++	}
++	bool ByFear(int a_affMin)
++	{
++		std::scoped_lock l(g_lock);
++		return static_cast<int>(g_affinity) < a_affMin;
++	}
++	bool TerrorBlocksGrimoire()
++	{
++		std::scoped_lock l(g_lock);
++		return LC::terrorOn && static_cast<int>(g_terror) >= LC::terrorBlockGrimoire.load();
++	}
++
++	bool NeedsReady(int a_min, int a_terrorMin = 1000)
+ 	{
+ 		auto a = Loona();
+ 		return LC::needsOn && g_pnoQuest && a && a->Is3DLoaded() && !a->IsDead() && !a->IsInCombat() &&
+-		       static_cast<int>(g_affinity) >= a_min && CooldownDone(g_lastNeeds, static_cast<float>(LC::cdNeedsH.load()));
++		       Allowed(a_min, a_terrorMin) && CooldownDone(g_lastNeeds, static_cast<float>(LC::cdNeedsH.load()));
+ 	}
+ 
+ 	// ------------------------------------------------------------------ farts and accidents
+@@ -520,16 +691,8 @@
+ 		const int  pct = a_ordered ? LC::fartOrderAccPct.load() : LC::rndAccPct.load();
+ 		const bool accident = accOn && g_longFarts > 0 && !g_soiled && RollPct() <= pct;
+ 		if (accident) {
+-			PlayWav(a, "Sound/FX/CorpseFarts", g_longFarts);
+-			Flinch(a);
+-			if (g_fbr) {
+-				FbrRequest(a, 8.0f, "a fart that went wrong");
+-				std::scoped_lock l(g_lock);
+-				g_soiled = true;
+-				g_soiledAt = Now();
+-			}
+-			AddLog(a_ordered ? "You asked for a fart - a long one came out and she soiled herself" : "A long fart slipped out and she soiled herself");
+-			SNEvent(a_ordered ? "fart_accident_ordered" : "fart_accident",
++			SoilNow(a, a_ordered ? "You asked for a fart - a long one came out and she soiled herself" : "A long fart slipped out and she soiled herself",
++				a_ordered ? "fart_accident_ordered" : "fart_accident",
+ 				"A long, wet fart came out of Loona and she soiled herself. She is horrified and mortified.");
+ 			return;
+ 		}
+@@ -538,6 +701,121 @@
+ 		SNEvent(a_ordered ? "ordered_fart" : "random_fart");
+ 	}
+ 
++	// She soils herself (long Death Soiling fart + Fear Body Reactions stain when present).
++	void SoilNow(RE::Actor* a, const std::string& a_log, const char* a_snKind, const std::string& a_snText)
++	{
++		if (g_longFarts > 0) {
++			PlayWav(a, "Sound/FX/CorpseFarts", g_longFarts);
++		}
++		Flinch(a);
++		if (g_fbr) {
++			FbrRequest(a, 8.0f, "soiled herself");
++		}
++		{
++			std::scoped_lock l(g_lock);
++			g_soiled = true;
++			g_soiledAt = Now();
++		}
++		AddLog(a_log);
++		SNEvent(a_snKind, a_snText);
++	}
++
++	// ------------------------------------------------------------------ terror
++	int TerrorNow()
++	{
++		std::scoped_lock l(g_lock);
++		return static_cast<int>(g_terror);
++	}
++
++	void FearAccidentRoll()
++	{
++		auto a = Loona();
++		if (!LC::terrorOn || !a || !a->Is3DLoaded() || a->IsDead()) {
++			return;
++		}
++		const int t = TerrorNow();
++		if (t < LC::terrorAccMin.load() || !CooldownDone(g_lastFearAcc, static_cast<float>(LC::cdTerrorAccH.load()))) {
++			return;
++		}
++		if (RollPct() > LC::terrorAccPct.load()) {
++			return;
++		}
++		Stamp(g_lastFearAcc);
++		const bool soil = t >= LC::terrorSoilMin.load() && !g_soiled && RollPct() <= LC::terrorSoilPct.load();
++		if (soil) {
++			SoilNow(a, "She was so scared she soiled herself", "fear_soil",
++				"Loona was so terrified of the player that she lost control of her bowels and soiled herself. She is trembling, ashamed and too scared to complain.");
++			return;
++		}
++		if (!g_pnoQuest) {
++			return;
++		}
++		PNOWetSelf(a);
++		Stamp(g_lastNeeds);
++		AddLog("She was so scared she wet herself");
++		SNEvent("fear_wet", "Loona was so terrified of the player that she wet herself. She is shaking, humiliated and doesn't dare say anything back.");
++	}
++
++	// Raises terror (only while affinity is low enough). a_roll: roll for a fear accident afterwards.
++	void Scare(int a_amount, const std::string& a_reason, bool a_roll)
++	{
++		if (!LC::terrorOn || a_amount <= 0 || !g_npc) {
++			return;
++		}
++		float before = 0, after = 0;
++		{
++			std::scoped_lock l(g_lock);
++			if (static_cast<int>(g_affinity) > LC::terrorMaxAff.load()) {
++				return;  // she isn't afraid of someone she doesn't hate yet
++			}
++			before = g_terror;
++			g_terror = std::clamp(g_terror + static_cast<float>(a_amount), 0.0f, 100.0f);
++			after = g_terror;
++		}
++		SyncGlobals();
++		AddLog(std::format("{} - terror {:+.0f} -> {:.0f}", a_reason, after - before, after));
++		if (before < 50.0f && after >= 50.0f) {
++			SNEvent("terror_high", "Loona is now terrified of the player: her voice trembles, she stutters and she obeys out of fear.");
++		} else if (before < 75.0f && after >= 75.0f) {
++			SNEvent("terror_broken", "Loona's fear of the player has broken her: she flinches at every move they make and does anything they say.");
++		}
++		if (a_roll) {
++			FearAccidentRoll();
++		}
++	}
++
++	void Calm(int a_amount, const std::string& a_reason)
++	{
++		if (a_amount <= 0) return;
++		float after = 0;
++		{
++			std::scoped_lock l(g_lock);
++			if (g_terror <= 0.0f) return;
++			g_terror = std::max(0.0f, g_terror - static_cast<float>(a_amount));
++			after = g_terror;
++		}
++		SyncGlobals();
++		AddLog(std::format("{} - terror -> {:.0f}", a_reason, after));
++	}
++
++	void TerrorDayTick()
++	{
++		const std::int32_t day = static_cast<std::int32_t>(std::floor(Now() / 24.0f));
++		int days = 0;
++		{
++			std::scoped_lock l(g_lock);
++			if (g_terrorDay < 0 || day < g_terrorDay) {
++				g_terrorDay = day;
++				return;
++			}
++			days = day - g_terrorDay;
++			g_terrorDay = day;
++		}
++		if (days > 0) {
++			Calm(LC::terrorDecayDay.load() * std::min(days, 30), "A new day");
++		}
++	}
++
+ 	void CleanLoona(RE::Actor* a, const char* a_why, bool a_fade)
+ 	{
+ 		{
+@@ -619,14 +897,14 @@
  		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(RE::TESQuest::FORMTYPE, g_dialogueFollower);
  		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
  		auto args = RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(a));
@@ -485,7 +785,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			return;
  		}
  		if (a->IsDead()) {
-@@ -685,6 +817,356 @@
+@@ -685,6 +963,356 @@
  	}
  
  	// ------------------------------------------------------------------ events
@@ -842,7 +1142,14 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	class Sinks :
  		public RE::BSTEventSink<RE::TESSpellCastEvent>,
  		public RE::BSTEventSink<RE::TESHitEvent>,
-@@ -737,6 +1219,10 @@
+@@ -731,12 +1359,17 @@
+ 			}
+ 			SKSE::GetTaskInterface()->AddTask([]() {
+ 				Change(LC::amtHit.load(), "You hit her", "hit", "The player hit Loona. She is hurt and angry about it.");
++				Scare(LC::terrorHit.load(), "You hit her", true);
+ 			});
+ 			return RE::BSEventNotifyControl::kContinue;
+ 		}
  
  		RE::BSEventNotifyControl ProcessEvent(const RE::TESContainerChangedEvent* e, RE::BSTEventSource<RE::TESContainerChangedEvent>*) override
  		{
@@ -853,7 +1160,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			if (e && e->newContainer == 0x14 && g_grimItem && e->baseObj == g_grimItem->GetFormID()) {
  				SKSE::GetTaskInterface()->AddTask([]() { GrimoireFound(); });
  				return RE::BSEventNotifyControl::kContinue;
-@@ -750,6 +1236,17 @@
+@@ -750,6 +1383,17 @@
  				return RE::BSEventNotifyControl::kContinue;
  			}
  			const std::string name = item->GetName();
@@ -871,7 +1178,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			if (auto alch = item->As<RE::AlchemyItem>(); alch && alch->IsFood()) {
  				SKSE::GetTaskInterface()->AddTask([name]() {
  					if (!CooldownDone(g_lastFood, static_cast<float>(LC::cdFoodH.load()))) {
-@@ -801,6 +1298,13 @@
+@@ -801,6 +1445,13 @@
  		{
  			SKSE::GetTaskInterface()->AddTask([]() { GrimoireCleared(); });
  			SKSE::GetTaskInterface()->AddTask([]() {
@@ -885,7 +1192,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				auto a = Loona();
  				auto player = RE::PlayerCharacter::GetSingleton();
  				if (!a || !player || !IsFollower(a) || !a->Is3DLoaded()) {
-@@ -884,7 +1388,13 @@
+@@ -884,7 +1535,13 @@
  			}
  			av->SetBaseActorValue(skill, static_cast<float>(v));
  		}
@@ -900,7 +1207,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  
-@@ -1323,6 +1833,29 @@
+@@ -1323,6 +1980,29 @@
  		AddLog("Grimoire given straight to the player (no boss chest)");
  	}
  
@@ -930,7 +1237,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	void GrimoireDialogueTick()
  	{
  		if (g_gq != 20 || !g_grimInfo) {
-@@ -1374,15 +1907,229 @@
+@@ -1374,15 +2054,229 @@
  	}
  
  	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
@@ -1163,7 +1470,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			ApplyGrowthNow();
  		}
  		const bool now = IsFollower(a);
-@@ -1403,6 +2150,9 @@
+@@ -1403,6 +2297,9 @@
  				g_powerUnlocked = true;
  				unlockedNow = true;
  			}
@@ -1173,21 +1480,172 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (unlockedNow) {
  			AddLog("Loona joined you: Call Loona unlocked");
-@@ -1417,10 +2167,13 @@
+@@ -1417,10 +2314,14 @@
  		}
  		GrimoirePlaceTick();
  		GrimoireDialogueTick();
+-		if (g_gq == 0 && now && (!LC::skyrimNet || !g_skyrimNet) && g_affinity >= static_cast<float>(LC::grimoireMinAff.load())) {
 +		DiagDialogueTick();
- 		if (g_gq == 0 && now && (!LC::skyrimNet || !g_skyrimNet) && g_affinity >= static_cast<float>(LC::grimoireMinAff.load())) {
++		if (g_gq == 0 && now && (!LC::skyrimNet || !g_skyrimNet) && g_affinity >= static_cast<float>(LC::grimoireMinAff.load()) && !TerrorBlocksGrimoire()) {
  			StartGrimoire();  // no SkyrimNet to bring it up: she tells you on her own
  		}
++		TerrorDayTick();
  		RandomFormTick(a);
 +		DrunkTick(a);
 +		WayHomeTick();
  		FartTick(a);
  	}
  
-@@ -1640,6 +2393,17 @@
+@@ -1454,15 +2355,35 @@
+ 		if (v >= 80) {
+ 			s += " She trusts the player enough to tell her embarrassing stories.";
+ 		}
++		const int  t = LC::terrorOn ? static_cast<int>(g_terror) : 0;
++		if (t > 0) {
++			static const char* kFear[] = {
++				"uneasy: she watches the player warily",
++				"afraid: nervous around the player, flinches when they move suddenly",
++				"terrified: her voice trembles, she stutters, keeps her eyes down and obeys out of fear",
++				"broken by fear: she shakes, apologizes constantly and does whatever the player says"
++			};
++			s += std::format(" Loona's terror of the player: {} of 100 ({}).", t, kFear[std::min(t / 25, 3)]);
++			if (t >= 50) {
++				s += " Her fear now outweighs her pride and her sarcasm is gone around the player.";
++			}
++		}
++		const bool fearPee = t >= LC::terrorPee.load(), fearWet = t >= LC::terrorWet.load();
+ 		if (LC::needsOn && g_pnoQuest) {
+ 			if (v >= LC::wetMinAffinity.load()) {
+ 				s += " She would even wet herself if the player told her to.";
+-			} else if (v >= LC::peeMinAffinity.load()) {
+-				s += " She would go pee if the player asked, but she refuses to wet herself on command.";
++			} else if (fearWet) {
++				s += " She is too scared to refuse if the player tells her to pee or wet herself.";
++			} else if (v >= LC::peeMinAffinity.load() || fearPee) {
++				s += fearPee && v < LC::peeMinAffinity.load() ? " She is too scared to refuse if the player tells her to go pee, but she still begs not to wet herself." :
++				                                                 " She would go pee if the player asked, but she refuses to wet herself on command.";
+ 			} else {
+ 				s += " She refuses any talk of peeing on command.";
+ 			}
+ 		}
++		if (t >= LC::terrorCry.load()) {
++			s += " She breaks down crying easily when the player is harsh with her.";
++		}
+ 		return s;
+ 	}
+ 
+@@ -1498,7 +2419,7 @@
+ 	}
+ 	bool Grimoire_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
+ 	{
+-		return IsLoona(a) && g_gq == 0 && IsFollower(Loona()) && g_affinity >= static_cast<float>(LC::grimoireMinAff.load());
++		return IsLoona(a) && g_gq == 0 && IsFollower(Loona()) && g_affinity >= static_cast<float>(LC::grimoireMinAff.load()) && !TerrorBlocksGrimoire();
+ 	}
+ 	void Grimoire_Execute(RE::StaticFunctionTag*, RE::Actor* a)
+ 	{
+@@ -1517,7 +2438,7 @@
+ 		if (!Shift_IsEligible(nullptr, a)) return;
+ 		SKSE::GetTaskInterface()->AddTask([]() { ChangeForm(false, true); });
+ 	}
+-	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::peeMinAffinity.load()); }
++	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::peeMinAffinity.load(), LC::terrorPee.load()); }
+ 	void DoPee(RE::Actor* a, bool a_fromMenu)
+ 	{
+ 		Stamp(g_lastNeeds);
+@@ -1532,7 +2453,7 @@
+ 		if (!Pee_IsEligible(nullptr, a)) return;
+ 		DoPee(a, false);
+ 	}
+-	bool WetSelf_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::wetMinAffinity.load()); }
++	bool WetSelf_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::wetMinAffinity.load(), LC::terrorWet.load()); }
+ 	void DoWet(RE::Actor* a, bool a_fromMenu)
+ 	{
+ 		Stamp(g_lastNeeds);
+@@ -1550,7 +2471,7 @@
+ 
+ 	bool Fart_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
+ 	{
+-		return IsLoona(a) && FartReady(a) && static_cast<int>(g_affinity) >= LC::fartOrderMin.load() &&
++		return IsLoona(a) && FartReady(a) && Allowed(LC::fartOrderMin.load(), LC::terrorFart.load()) &&
+ 		       CooldownDone(g_lastFartOrder, static_cast<float>(LC::cdFartOrderH.load()));
+ 	}
+ 	void Fart_Execute(RE::StaticFunctionTag*, RE::Actor* a)
+@@ -1566,12 +2487,74 @@
+ 		CleanLoona(a, "she went to clean up", true);
+ 	}
+ 
++	// ---- terror actions
++	bool Threat_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return IsLoona(a) && LC::terrorOn && CooldownDone(g_lastThreat, static_cast<float>(LC::cdThreatH.load()));
++	}
++	void Threat_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Threat_IsEligible(nullptr, a)) return;
++		Stamp(g_lastThreat);
++		Change(LC::amtThreat.load(), "You threatened her");
++		Scare(LC::terrorThreat.load(), "You threatened her", true);
++	}
++	bool Comfort_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return IsLoona(a) && LC::terrorOn && TerrorNow() > 0 && CooldownDone(g_lastComfort, static_cast<float>(LC::cdComfortH.load()));
++	}
++	void Comfort_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Comfort_IsEligible(nullptr, a)) return;
++		Stamp(g_lastComfort);
++		Calm(LC::terrorComfort.load(), "You comforted her");
++	}
++	bool Cry_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		return IsLoona(a) && LC::terrorOn && TerrorNow() >= LC::terrorCry.load() && !a->IsInCombat();
++	}
++	void Cry_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Cry_IsEligible(nullptr, a)) return;
++		Flinch(a);
++		AddLog("She broke down crying");
++		SNEvent("fear_cry", "Loona broke down crying in front of the player: shaking, sobbing, too scared to look at them.");
++	}
++	bool SoilReady(RE::Actor* a)
++	{
++		return a && a->Is3DLoaded() && !a->IsDead() && !a->IsInCombat() && !g_soiled && LC::needsOn &&
++		       Allowed(LC::soilMinAffinity.load(), LC::terrorSoil.load()) && CooldownDone(g_lastNeeds, static_cast<float>(LC::cdNeedsH.load()));
++	}
++	void DoSoil(RE::Actor* a, bool a_fromMenu)
++	{
++		Stamp(g_lastNeeds);
++		const bool fear = ByFear(LC::soilMinAffinity.load());
++		SoilNow(a, fear ? "You told her to soil herself - too scared to refuse, she did" : "You told her to soil herself and she did",
++			a_fromMenu ? "ordered_soil" : "ordered_soil_sn",
++			fear ? "The player told Loona to soil herself. She was too terrified to refuse and did it, trembling and humiliated." :
++			       "The player told Loona to soil herself and she went along with it.");
++	}
++	bool Soil_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && SoilReady(a); }
++	void Soil_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Soil_IsEligible(nullptr, a)) return;
++		DoSoil(a, false);
++	}
++
+ 	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
+ 	{
+ 		vm->RegisterFunction("Fart_IsEligible", "LoonaCompanion", Fart_IsEligible);
+ 		vm->RegisterFunction("Fart_Execute", "LoonaCompanion", Fart_Execute);
+ 		vm->RegisterFunction("Clean_IsEligible", "LoonaCompanion", Clean_IsEligible);
+ 		vm->RegisterFunction("Clean_Execute", "LoonaCompanion", Clean_Execute);
++		vm->RegisterFunction("Threat_IsEligible", "LoonaCompanion", Threat_IsEligible);
++		vm->RegisterFunction("Threat_Execute", "LoonaCompanion", Threat_Execute);
++		vm->RegisterFunction("Comfort_IsEligible", "LoonaCompanion", Comfort_IsEligible);
++		vm->RegisterFunction("Comfort_Execute", "LoonaCompanion", Comfort_Execute);
++		vm->RegisterFunction("Cry_IsEligible", "LoonaCompanion", Cry_IsEligible);
++		vm->RegisterFunction("Cry_Execute", "LoonaCompanion", Cry_Execute);
++		vm->RegisterFunction("Soil_IsEligible", "LoonaCompanion", Soil_IsEligible);
++		vm->RegisterFunction("Soil_Execute", "LoonaCompanion", Soil_Execute);
+ 		vm->RegisterFunction("GetAffinity", "LoonaCompanion", GetAffinity);
+ 		vm->RegisterFunction("Compliment_IsEligible", "LoonaCompanion", Compliment_IsEligible);
+ 		vm->RegisterFunction("Compliment_Execute", "LoonaCompanion", Compliment_Execute);
+@@ -1640,6 +2623,22 @@
  		s->WriteRecordData(g_lastRndFart);
  		s->WriteRecordData(g_soiledAt);
  		s->WriteRecordData(static_cast<std::uint8_t>(g_soiled));
@@ -1202,10 +1660,15 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		s->WriteRecordData(g_firstJoin);
 +		s->WriteRecordData(g_whSaid);
 +		s->WriteRecordData(static_cast<std::uint8_t>(g_gone));
++		s->WriteRecordData(g_terror);
++		s->WriteRecordData(g_terrorDay);
++		s->WriteRecordData(g_lastThreat);
++		s->WriteRecordData(g_lastComfort);
++		s->WriteRecordData(g_lastFearAcc);
  	}
  
  	void ResetState()
-@@ -1666,6 +2430,15 @@
+@@ -1666,6 +2665,18 @@
  		g_lastRoll = -1e9f;
  		g_lastFartOrder = g_lastRndFart = g_soiledAt = -1e9f;
  		g_soiled = false;
@@ -1218,10 +1681,13 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		g_firstJoin = -1.0f;
 +		g_whSaid = 0;
 +		g_gone = false;
++		g_terror = 0.0f;
++		g_terrorDay = -1;
++		g_lastThreat = g_lastComfort = g_lastFearAcc = -1e9f;
  	}
  
  	void OnLoad(SKSE::SerializationInterface* s)
-@@ -1735,6 +2508,29 @@
+@@ -1735,6 +2746,37 @@
  				s->ReadRecordData(so);
  				g_soiled = so != 0;
  			}
@@ -1248,10 +1714,18 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +				s->ReadRecordData(gone);
 +				g_gone = gone != 0;
 +			}
++			if (version >= 10) {
++				s->ReadRecordData(g_terror);
++				s->ReadRecordData(g_terrorDay);
++				s->ReadRecordData(g_lastThreat);
++				s->ReadRecordData(g_lastComfort);
++				s->ReadRecordData(g_lastFearAcc);
++				g_terror = std::clamp(g_terror, 0.0f, 100.0f);
++			}
  		}
  	}
  
-@@ -1761,8 +2557,48 @@
+@@ -1761,8 +2803,50 @@
  		logger::info("Loona: human npc {} human ref {} holding marker {} form power {}", g_humanNpc != nullptr, g_humanRef != nullptr, g_holdMarker != nullptr, g_formSpell != nullptr);
  		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
  		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
@@ -1285,6 +1759,8 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		g_pnoQuest = dh->LookupForm<RE::TESQuest>(kPNOConfigQuest, kPNOFile);
 +		g_affGlobal = dh->LookupForm<RE::TESGlobal>(kAffinityGlobal, kLoonaFile);
 +		g_voiceGlobal = dh->LookupForm<RE::TESGlobal>(kVoiceGlobal, kLoonaFile);
++		g_terrorGlobal = dh->LookupForm<RE::TESGlobal>(kTerrorGlobal, kLoonaFile);
++		logger::info("Terror global found: {}", g_terrorGlobal != nullptr);
 +		{
 +			const RE::FormID topics[6] = { kTopicRecruit, kTopicFollow, kTopicWait, kTopicTrade, kTopicFavor, kTopicDismiss };
 +			for (int i = 0; i < 6; ++i) {
@@ -1301,7 +1777,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
  		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
  		g_fbr = REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
-@@ -1776,6 +2612,8 @@
+@@ -1776,6 +2860,8 @@
  			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
@@ -1310,7 +1786,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (auto ui = RE::UI::GetSingleton()) {
  			ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
-@@ -1813,6 +2651,10 @@
+@@ -1813,6 +2899,10 @@
  			LC::ApplyCallPower();
  			LC::ApplyNoTraps();
  			SNRegisterAll();
@@ -1321,7 +1797,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			break;
  		default:
  			break;
-@@ -1865,15 +2707,19 @@
+@@ -1865,15 +2955,26 @@
  		{ "iMainSkillBase", &LC::mainBase, 1, 100 }, { "iMainSkillPerLevelX10", &LC::mainPerLvlX10, 0, 50 }, { "iSecondarySkillBase", &LC::secBase, 1, 100 },
  		{ "iSecondarySkillPerLevelX10", &LC::secPerLvlX10, 0, 50 }, { "iOtherSkills", &LC::otherBase, 1, 100 }, { "iSkillMax", &LC::skillMax, 1, 100 },
  		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 }, { "iFormHours", &LC::cdFormH, 0, 48 },
@@ -1332,17 +1808,25 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		{ "iAutoCleanHours", &LC::autoCleanHours, 0, 72 },
 +		{ "iLockAffinityAt", &LC::affLockAt, -100, 100 }, { "iFavorite", &LC::amtFav, 0, 20 }, { "iFavoriteHours", &LC::cdFavH, 0, 720 },
 +		{ "iDrunkLevel", &LC::drunkLevel, 0, 2 }, { "iOutfit", &LC::outfitMode, 0, 1 },
++		{ "iTerrorMaxAffinity", &LC::terrorMaxAff, -100, 100 }, { "iThreatAffinity", &LC::amtThreat, -50, 0 }, { "iTerrorThreat", &LC::terrorThreat, 0, 100 },
++		{ "iTerrorHit", &LC::terrorHit, 0, 100 }, { "iThreatHours", &LC::cdThreatH, 0, 72 }, { "iTerrorDecayDay", &LC::terrorDecayDay, 0, 100 },
++		{ "iTerrorComfort", &LC::terrorComfort, 0, 100 }, { "iComfortHours", &LC::cdComfortH, 0, 72 }, { "iTerrorAccidentMin", &LC::terrorAccMin, 0, 100 },
++		{ "iTerrorAccidentPct", &LC::terrorAccPct, 0, 100 }, { "iTerrorSoilMin", &LC::terrorSoilMin, 0, 100 }, { "iTerrorSoilPct", &LC::terrorSoilPct, 0, 100 },
++		{ "iTerrorAccidentHours", &LC::cdTerrorAccH, 0, 72 }, { "iTerrorFart", &LC::terrorFart, 0, 100 }, { "iTerrorPee", &LC::terrorPee, 0, 100 },
++		{ "iTerrorWet", &LC::terrorWet, 0, 100 }, { "iTerrorCry", &LC::terrorCry, 0, 100 }, { "iTerrorSoil", &LC::terrorSoil, 0, 100 },
++		{ "iSoilMinAffinity", &LC::soilMinAffinity, -100, 100 }, { "iTerrorBlockGrimoire", &LC::terrorBlockGrimoire, 0, 100 },
 +		{ "iWayHomeAffinity", &LC::whMinAff, -100, 100 }, { "iWayHomeLevel", &LC::whMinLvl, 1, 100 }, { "iWayHomeDays", &LC::whMinDays, 0, 60 },
  	};
  	const BoolSetting kBools[] = {
- 		{ "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
+-		{ "bNoTraps", &LC::noTraps }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
++		{ "bNoTraps", &LC::noTraps }, { "bTerror", &LC::terrorOn }, { "bAffinity", &LC::affinityOn }, { "bPopups", &LC::popups },
  		{ "bNotifications", &LC::notifications }, { "bNeeds", &LC::needsOn }, { "bSkyrimNet", &LC::skyrimNet }, { "bSkyrimNetActions", &LC::skyrimNetActions }, { "bGrowWithPlayer", &LC::growOn }, { "bFormPower", &LC::formPower }, { "bFormAuto", &LC::formAuto }, { "bFormRandom", &LC::formRandom },
  		{ "bFarts", &LC::fartsOn }, { "bFartOrderAccident", &LC::fartOrderAccident }, { "bRandomFarts", &LC::rndFartOn }, { "bRandomAccident", &LC::rndAccident },
 +		{ "bLockAffinity", &LC::affLock }, { "bFavorites", &LC::favOn }, { "bDrunkForm", &LC::drunkForm }, { "bDrunkRevert", &LC::drunkRevert }, { "bVoice", &LC::voiceOn }, { "bWayHome", &LC::whOn },
  	};
  }
  
-@@ -1910,6 +2756,14 @@
+@@ -1910,6 +3011,16 @@
  		s.shortFarts = g_shortFarts;
  		s.longFarts = g_longFarts;
  		s.soiled = g_soiled;
@@ -1351,13 +1835,15 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		s.drunkSwapped = g_drunkSwap;
 +		s.voiceFound = g_affGlobal != nullptr && g_topic[0] != 0;
 +		s.hoursLeftFav = HoursLeft(g_lastFav, static_cast<float>(cdFavH.load()));
++		s.terror = static_cast<int>(g_terror);
++		s.terrorGlobalFound = g_terrorGlobal != nullptr;
 +		if (auto a = Loona(); a && g_drunkFaction) {
 +			s.drunk = a->IsInFaction(g_drunkFaction) && a->GetFactionRank(g_drunkFaction, false) >= 0;
 +		}
  		s.log = g_log;
  		return s;
  	}
-@@ -1921,8 +2775,10 @@
+@@ -1921,8 +3032,10 @@
  				std::scoped_lock l(g_lock);
  				g_affinity = 0.0f;
  				g_gained = g_lost = 0;
@@ -1369,7 +1855,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			AddLog("Affinity reset to 0");
  		});
  	}
-@@ -1949,14 +2805,14 @@
+@@ -1949,14 +3062,14 @@
  				return;
  			}
  			const int  mode = callPowerMode.load();
@@ -1386,7 +1872,99 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				if (wantForm && !player->HasSpell(g_formSpell)) {
  					player->AddSpell(g_formSpell);
  				} else if (!wantForm && player->HasSpell(g_formSpell)) {
-@@ -2042,6 +2898,72 @@
+@@ -1974,13 +3087,13 @@
+ 				Notify("Loona isn't here.");
+ 				return;
+ 			}
+-			if (static_cast<int>(g_affinity) < peeMinAffinity.load()) {
++			if (!Allowed(peeMinAffinity.load(), terrorPee.load())) {
+ 				Notify("Loona: \"Pfft. Not happening.\"");
+ 				Change(amtRefuse.load(), "Asked her to pee - she refused");
+ 				SNEvent("refused_pee");
+ 				return;
+ 			}
+-			if (!NeedsReady(peeMinAffinity.load())) {
++			if (!NeedsReady(peeMinAffinity.load(), terrorPee.load())) {
+ 				Notify("Loona: \"I just went. Give it a while.\"");
+ 				return;
+ 			}
+@@ -1996,13 +3109,13 @@
+ 				Notify("Loona isn't here.");
+ 				return;
+ 			}
+-			if (static_cast<int>(g_affinity) < wetMinAffinity.load()) {
++			if (!Allowed(wetMinAffinity.load(), terrorWet.load())) {
+ 				Notify("Loona: \"Excuse me?! Hell no.\"");
+ 				Change(amtRefuse.load(), "Told her to wet herself - she refused");
+ 				SNEvent("refused_wet");
+ 				return;
+ 			}
+-			if (!NeedsReady(wetMinAffinity.load())) {
++			if (!NeedsReady(wetMinAffinity.load(), terrorWet.load())) {
+ 				Notify("Loona: \"I just went. Give it a while.\"");
+ 				return;
+ 			}
+@@ -2018,7 +3131,7 @@
+ 				Notify("Loona isn't here.");
+ 				return;
+ 			}
+-			if (static_cast<int>(g_affinity) < fartOrderMin.load()) {
++			if (!Allowed(fartOrderMin.load(), terrorFart.load())) {
+ 				Notify("Loona: \"Are you serious? No.\"");
+ 				Change(amtRefuse.load(), "Asked her to fart - she refused");
+ 				SNEvent("refused_fart");
+@@ -2033,6 +3146,50 @@
+ 		});
+ 	}
+ 
++	void OrderSoil()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto a = Loona();
++			if (!a || !a->Is3DLoaded()) {
++				Notify("Loona isn't here.");
++				return;
++			}
++			if (!Allowed(soilMinAffinity.load(), terrorSoil.load())) {
++				Notify("Loona: \"WHAT?! Are you out of your mind?!\"");
++				Change(amtRefuse.load(), "Told her to soil herself - she refused");
++				SNEvent("refused_soil");
++				return;
++			}
++			if (!SoilReady(a)) {
++				Notify("Loona: \"N-not now...\"");
++				return;
++			}
++			DoSoil(a, true);
++		});
++	}
++
++	void ResetTerror()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			{
++				std::scoped_lock l(g_lock);
++				g_terror = 0.0f;
++				g_lastThreat = g_lastComfort = g_lastFearAcc = -1e9f;
++			}
++			SyncGlobals();
++			AddLog("Terror reset to 0");
++		});
++	}
++
++	const char* TerrorName(int a_t)
++	{
++		if (a_t <= 0) return "Calm";
++		if (a_t < 25) return "Uneasy";
++		if (a_t < 50) return "Afraid";
++		if (a_t < 75) return "Terrified";
++		return "Broken";
++	}
++
+ 	void CleanNow()
+ 	{
+ 		SKSE::GetTaskInterface()->AddTask([]() {
+@@ -2042,6 +3199,72 @@
  
  	void TestPopup(int a_kind) { ShowPopup(a_kind); }
  
@@ -1459,7 +2037,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	bool IsHuman() { return g_human.load(); }
  	bool HumanFormReady() { return FormsReady(); }
  	void RequestFormChange()
-@@ -2122,12 +3044,24 @@
+@@ -2122,12 +3345,24 @@
  	{
  		std::ifstream f(kIniPath);
  		std::string   line;
@@ -1484,7 +2062,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			int        v = 0;
  			try {
  				v = std::stoi(Trim(line.substr(eq + 1)));
-@@ -2141,6 +3075,13 @@
+@@ -2141,6 +3376,13 @@
  				if (k == s.key) *s.value = v != 0;
  			}
  		}
@@ -1498,7 +2076,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void SaveSettings()
-@@ -2151,6 +3092,8 @@
+@@ -2151,6 +3393,8 @@
  			return;
  		}
  		f << "[Loona Companion]\n";
