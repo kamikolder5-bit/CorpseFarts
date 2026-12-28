@@ -1,6 +1,6 @@
 diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
 --- a/lc/Menu.cpp	2026-12-26 04:55:05.112032531 -0500
-+++ b/lc/Menu.cpp	2026-12-28 08:28:41.567263734 -0500
++++ b/lc/Menu.cpp	2026-12-28 08:30:24.517890393 -0500
 @@ -6,6 +6,7 @@
  
  #include "Settings.h"
@@ -247,7 +247,7 @@ diff -ruN pa/lc/Menu.cpp pb/lc/Menu.cpp
  		logger::info("Menu registered");
 diff -ruN pa/lc/Settings.h pb/lc/Settings.h
 --- a/lc/Settings.h	2026-12-26 04:55:05.112043451 -0500
-+++ b/lc/Settings.h	2026-12-28 08:28:41.567141166 -0500
++++ b/lc/Settings.h	2026-12-28 08:30:24.517791887 -0500
 @@ -3,6 +3,7 @@
  
  // Loona Companion: settings (LoonaCompanion.ini) and the shared state the menu reads.
@@ -369,7 +369,7 @@ diff -ruN pa/lc/Settings.h pb/lc/Settings.h
  
 diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 --- a/lc/main.cpp	2026-12-26 04:55:05.111988115 -0500
-+++ b/lc/main.cpp	2026-12-28 08:28:41.567358859 -0500
++++ b/lc/main.cpp	2026-12-28 08:30:24.517905628 -0500
 @@ -12,6 +12,18 @@
  
  #include "Settings.h"
@@ -627,7 +627,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	// ------------------------------------------------------------------ farts and accidents
-@@ -520,16 +691,8 @@
+@@ -520,22 +691,131 @@
  		const int  pct = a_ordered ? LC::fartOrderAccPct.load() : LC::rndAccPct.load();
  		const bool accident = accOn && g_longFarts > 0 && !g_soiled && RollPct() <= pct;
  		if (accident) {
@@ -646,10 +646,12 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				"A long, wet fart came out of Loona and she soiled herself. She is horrified and mortified.");
  			return;
  		}
-@@ -538,6 +701,121 @@
- 		SNEvent(a_ordered ? "ordered_fart" : "random_fart");
- 	}
- 
+ 		PlayWav(a, "Sound/FX/FearBodyReactions", g_shortFarts);
+ 		AddLog(a_ordered ? "She farted because you asked" : "A short fart slipped out of her");
+-		SNEvent(a_ordered ? "ordered_fart" : "random_fart");
++		SNEvent(a_ordered ? (ByFear(LC::fartOrderMin.load()) ? "ordered_fart_fear" : "ordered_fart") : "random_fart");
++	}
++
 +	// She soils herself (long Death Soiling fart + Fear Body Reactions stain when present).
 +	void SoilNow(RE::Actor* a, const std::string& a_log, const char* a_snKind, const std::string& a_snText)
 +	{
@@ -666,7 +668,9 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +			g_soiledAt = Now();
 +		}
 +		AddLog(a_log);
-+		SNEvent(a_snKind, a_snText);
++		if (a_snKind) {
++			SNEvent(a_snKind, a_snText);
++		}
 +	}
 +
 +	// ------------------------------------------------------------------ terror
@@ -763,12 +767,10 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		if (days > 0) {
 +			Calm(LC::terrorDecayDay.load() * std::min(days, 30), "A new day");
 +		}
-+	}
-+
+ 	}
+ 
  	void CleanLoona(RE::Actor* a, const char* a_why, bool a_fade)
- 	{
- 		{
-@@ -619,14 +897,14 @@
+@@ -619,14 +899,14 @@
  		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(RE::TESQuest::FORMTYPE, g_dialogueFollower);
  		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
  		auto args = RE::MakeFunctionArguments(static_cast<RE::TESObjectREFR*>(a));
@@ -785,7 +787,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			return;
  		}
  		if (a->IsDead()) {
-@@ -685,6 +963,356 @@
+@@ -685,6 +965,356 @@
  	}
  
  	// ------------------------------------------------------------------ events
@@ -1142,7 +1144,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	class Sinks :
  		public RE::BSTEventSink<RE::TESSpellCastEvent>,
  		public RE::BSTEventSink<RE::TESHitEvent>,
-@@ -731,12 +1359,17 @@
+@@ -731,12 +1361,17 @@
  			}
  			SKSE::GetTaskInterface()->AddTask([]() {
  				Change(LC::amtHit.load(), "You hit her", "hit", "The player hit Loona. She is hurt and angry about it.");
@@ -1160,7 +1162,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			if (e && e->newContainer == 0x14 && g_grimItem && e->baseObj == g_grimItem->GetFormID()) {
  				SKSE::GetTaskInterface()->AddTask([]() { GrimoireFound(); });
  				return RE::BSEventNotifyControl::kContinue;
-@@ -750,6 +1383,17 @@
+@@ -750,6 +1385,17 @@
  				return RE::BSEventNotifyControl::kContinue;
  			}
  			const std::string name = item->GetName();
@@ -1178,7 +1180,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			if (auto alch = item->As<RE::AlchemyItem>(); alch && alch->IsFood()) {
  				SKSE::GetTaskInterface()->AddTask([name]() {
  					if (!CooldownDone(g_lastFood, static_cast<float>(LC::cdFoodH.load()))) {
-@@ -801,6 +1445,13 @@
+@@ -801,6 +1447,13 @@
  		{
  			SKSE::GetTaskInterface()->AddTask([]() { GrimoireCleared(); });
  			SKSE::GetTaskInterface()->AddTask([]() {
@@ -1192,7 +1194,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				auto a = Loona();
  				auto player = RE::PlayerCharacter::GetSingleton();
  				if (!a || !player || !IsFollower(a) || !a->Is3DLoaded()) {
-@@ -884,7 +1535,13 @@
+@@ -884,7 +1537,13 @@
  			}
  			av->SetBaseActorValue(skill, static_cast<float>(v));
  		}
@@ -1207,7 +1209,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  
-@@ -1323,6 +1980,29 @@
+@@ -1323,6 +1982,29 @@
  		AddLog("Grimoire given straight to the player (no boss chest)");
  	}
  
@@ -1237,7 +1239,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	void GrimoireDialogueTick()
  	{
  		if (g_gq != 20 || !g_grimInfo) {
-@@ -1374,15 +2054,229 @@
+@@ -1374,15 +2056,229 @@
  	}
  
  	// every 2 real seconds: popups, dismiss check, keeping the power and perks right
@@ -1470,7 +1472,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			ApplyGrowthNow();
  		}
  		const bool now = IsFollower(a);
-@@ -1403,6 +2297,9 @@
+@@ -1403,6 +2299,9 @@
  				g_powerUnlocked = true;
  				unlockedNow = true;
  			}
@@ -1480,7 +1482,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (unlockedNow) {
  			AddLog("Loona joined you: Call Loona unlocked");
-@@ -1417,10 +2314,14 @@
+@@ -1417,10 +2316,14 @@
  		}
  		GrimoirePlaceTick();
  		GrimoireDialogueTick();
@@ -1496,7 +1498,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		FartTick(a);
  	}
  
-@@ -1454,15 +2355,35 @@
+@@ -1454,15 +2357,35 @@
  		if (v >= 80) {
  			s += " She trusts the player enough to tell her embarrassing stories.";
  		}
@@ -1534,7 +1536,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		return s;
  	}
  
-@@ -1498,7 +2419,7 @@
+@@ -1498,7 +2421,7 @@
  	}
  	bool Grimoire_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
  	{
@@ -1543,7 +1545,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  	void Grimoire_Execute(RE::StaticFunctionTag*, RE::Actor* a)
  	{
-@@ -1517,7 +2438,7 @@
+@@ -1517,14 +2440,18 @@
  		if (!Shift_IsEligible(nullptr, a)) return;
  		SKSE::GetTaskInterface()->AddTask([]() { ChangeForm(false, true); });
  	}
@@ -1552,7 +1554,19 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	void DoPee(RE::Actor* a, bool a_fromMenu)
  	{
  		Stamp(g_lastNeeds);
-@@ -1532,7 +2453,7 @@
+ 		PNOPee(a);
+ 		AddLog("She went to pee because you asked");
+ 		if (a_fromMenu) {
+-			SNEvent("ordered_pee", "The player asked Loona to go pee and she did it.");
++			if (ByFear(LC::peeMinAffinity.load())) {
++				SNEvent("ordered_pee_fear", "The player told Loona to go pee. She was too scared of them to refuse and did it, trembling.");
++			} else {
++				SNEvent("ordered_pee", "The player asked Loona to go pee and she did it.");
++			}
+ 		}
+ 	}
+ 	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a)
+@@ -1532,14 +2459,18 @@
  		if (!Pee_IsEligible(nullptr, a)) return;
  		DoPee(a, false);
  	}
@@ -1561,7 +1575,19 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	void DoWet(RE::Actor* a, bool a_fromMenu)
  	{
  		Stamp(g_lastNeeds);
-@@ -1550,7 +2471,7 @@
+ 		PNOWetSelf(a);
+ 		AddLog("She wet herself because you told her to");
+ 		if (a_fromMenu) {
+-			SNEvent("ordered_wet", "The player told Loona to wet herself and she obeyed.");
++			if (ByFear(LC::wetMinAffinity.load())) {
++				SNEvent("ordered_wet_fear", "The player told Loona to wet herself. She was too terrified to refuse and obeyed, shaking and humiliated.");
++			} else {
++				SNEvent("ordered_wet", "The player told Loona to wet herself and she obeyed.");
++			}
+ 		}
+ 	}
+ 	void WetSelf_Execute(RE::StaticFunctionTag*, RE::Actor* a)
+@@ -1550,7 +2481,7 @@
  
  	bool Fart_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
  	{
@@ -1570,7 +1596,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		       CooldownDone(g_lastFartOrder, static_cast<float>(LC::cdFartOrderH.load()));
  	}
  	void Fart_Execute(RE::StaticFunctionTag*, RE::Actor* a)
-@@ -1566,12 +2487,74 @@
+@@ -1566,12 +2497,74 @@
  		CleanLoona(a, "she went to clean up", true);
  	}
  
@@ -1617,7 +1643,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
 +		Stamp(g_lastNeeds);
 +		const bool fear = ByFear(LC::soilMinAffinity.load());
 +		SoilNow(a, fear ? "You told her to soil herself - too scared to refuse, she did" : "You told her to soil herself and she did",
-+			a_fromMenu ? "ordered_soil" : "ordered_soil_sn",
++			a_fromMenu ? (fear ? "ordered_soil_fear" : "ordered_soil") : nullptr,
 +			fear ? "The player told Loona to soil herself. She was too terrified to refuse and did it, trembling and humiliated." :
 +			       "The player told Loona to soil herself and she went along with it.");
 +	}
@@ -1645,7 +1671,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		vm->RegisterFunction("GetAffinity", "LoonaCompanion", GetAffinity);
  		vm->RegisterFunction("Compliment_IsEligible", "LoonaCompanion", Compliment_IsEligible);
  		vm->RegisterFunction("Compliment_Execute", "LoonaCompanion", Compliment_Execute);
-@@ -1640,6 +2623,22 @@
+@@ -1640,6 +2633,22 @@
  		s->WriteRecordData(g_lastRndFart);
  		s->WriteRecordData(g_soiledAt);
  		s->WriteRecordData(static_cast<std::uint8_t>(g_soiled));
@@ -1668,7 +1694,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void ResetState()
-@@ -1666,6 +2665,18 @@
+@@ -1666,6 +2675,18 @@
  		g_lastRoll = -1e9f;
  		g_lastFartOrder = g_lastRndFart = g_soiledAt = -1e9f;
  		g_soiled = false;
@@ -1687,7 +1713,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void OnLoad(SKSE::SerializationInterface* s)
-@@ -1735,6 +2746,37 @@
+@@ -1735,6 +2756,37 @@
  				s->ReadRecordData(so);
  				g_soiled = so != 0;
  			}
@@ -1725,7 +1751,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  	}
  
-@@ -1761,8 +2803,50 @@
+@@ -1761,8 +2813,50 @@
  		logger::info("Loona: human npc {} human ref {} holding marker {} form power {}", g_humanNpc != nullptr, g_humanRef != nullptr, g_holdMarker != nullptr, g_formSpell != nullptr);
  		g_lightFoot = RE::TESForm::LookupByID<RE::BGSPerk>(kLightFoot);
  		g_followerFaction = RE::TESForm::LookupByID<RE::TESFaction>(kCurrentFollowerFaction);
@@ -1777,7 +1803,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		g_fearWet = REX::W32::GetModuleHandleW(L"FearWet") != nullptr || REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
  		g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
  		g_fbr = REX::W32::GetModuleHandleW(L"FearBodyReactions") != nullptr;
-@@ -1776,6 +2860,8 @@
+@@ -1776,6 +2870,8 @@
  			holder->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESHitEvent>(Sinks::Get());
  			holder->AddEventSink<RE::TESContainerChangedEvent>(Sinks::Get());
@@ -1786,7 +1812,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		}
  		if (auto ui = RE::UI::GetSingleton()) {
  			ui->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
-@@ -1813,6 +2899,10 @@
+@@ -1813,6 +2909,10 @@
  			LC::ApplyCallPower();
  			LC::ApplyNoTraps();
  			SNRegisterAll();
@@ -1797,7 +1823,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			break;
  		default:
  			break;
-@@ -1865,15 +2955,26 @@
+@@ -1865,15 +2965,26 @@
  		{ "iMainSkillBase", &LC::mainBase, 1, 100 }, { "iMainSkillPerLevelX10", &LC::mainPerLvlX10, 0, 50 }, { "iSecondarySkillBase", &LC::secBase, 1, 100 },
  		{ "iSecondarySkillPerLevelX10", &LC::secPerLvlX10, 0, 50 }, { "iOtherSkills", &LC::otherBase, 1, 100 }, { "iSkillMax", &LC::skillMax, 1, 100 },
  		{ "iPeeMinAffinity", &LC::peeMinAffinity, -100, 100 }, { "iWetMinAffinity", &LC::wetMinAffinity, -100, 100 }, { "iNeedsHours", &LC::cdNeedsH, 0, 240 }, { "iFormHours", &LC::cdFormH, 0, 48 },
@@ -1826,7 +1852,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	};
  }
  
-@@ -1910,6 +3011,16 @@
+@@ -1910,6 +3021,16 @@
  		s.shortFarts = g_shortFarts;
  		s.longFarts = g_longFarts;
  		s.soiled = g_soiled;
@@ -1843,7 +1869,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  		s.log = g_log;
  		return s;
  	}
-@@ -1921,8 +3032,10 @@
+@@ -1921,8 +3042,10 @@
  				std::scoped_lock l(g_lock);
  				g_affinity = 0.0f;
  				g_gained = g_lost = 0;
@@ -1855,7 +1881,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			AddLog("Affinity reset to 0");
  		});
  	}
-@@ -1949,14 +3062,14 @@
+@@ -1949,14 +3072,14 @@
  				return;
  			}
  			const int  mode = callPowerMode.load();
@@ -1872,7 +1898,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				if (wantForm && !player->HasSpell(g_formSpell)) {
  					player->AddSpell(g_formSpell);
  				} else if (!wantForm && player->HasSpell(g_formSpell)) {
-@@ -1974,13 +3087,13 @@
+@@ -1974,13 +3097,13 @@
  				Notify("Loona isn't here.");
  				return;
  			}
@@ -1888,7 +1914,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				Notify("Loona: \"I just went. Give it a while.\"");
  				return;
  			}
-@@ -1996,13 +3109,13 @@
+@@ -1996,13 +3119,13 @@
  				Notify("Loona isn't here.");
  				return;
  			}
@@ -1904,7 +1930,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				Notify("Loona: \"I just went. Give it a while.\"");
  				return;
  			}
-@@ -2018,7 +3131,7 @@
+@@ -2018,7 +3141,7 @@
  				Notify("Loona isn't here.");
  				return;
  			}
@@ -1913,7 +1939,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  				Notify("Loona: \"Are you serious? No.\"");
  				Change(amtRefuse.load(), "Asked her to fart - she refused");
  				SNEvent("refused_fart");
-@@ -2033,6 +3146,50 @@
+@@ -2033,6 +3156,50 @@
  		});
  	}
  
@@ -1964,7 +1990,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	void CleanNow()
  	{
  		SKSE::GetTaskInterface()->AddTask([]() {
-@@ -2042,6 +3199,72 @@
+@@ -2042,6 +3209,72 @@
  
  	void TestPopup(int a_kind) { ShowPopup(a_kind); }
  
@@ -2037,7 +2063,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	bool IsHuman() { return g_human.load(); }
  	bool HumanFormReady() { return FormsReady(); }
  	void RequestFormChange()
-@@ -2122,12 +3345,24 @@
+@@ -2122,12 +3355,24 @@
  	{
  		std::ifstream f(kIniPath);
  		std::string   line;
@@ -2062,7 +2088,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  			int        v = 0;
  			try {
  				v = std::stoi(Trim(line.substr(eq + 1)));
-@@ -2141,6 +3376,13 @@
+@@ -2141,6 +3386,13 @@
  				if (k == s.key) *s.value = v != 0;
  			}
  		}
@@ -2076,7 +2102,7 @@ diff -ruN pa/lc/main.cpp pb/lc/main.cpp
  	}
  
  	void SaveSettings()
-@@ -2151,6 +3393,8 @@
+@@ -2151,6 +3403,8 @@
  			return;
  		}
  		f << "[Loona Companion]\n";
