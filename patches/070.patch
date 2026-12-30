@@ -1,6 +1,6 @@
 diff -ruN a/fbr/Menu.cpp b/fbr/Menu.cpp
 --- a/fbr/Menu.cpp	2026-12-30 13:55:58.142529884 -0500
-+++ b/fbr/Menu.cpp	2026-12-30 13:55:58.143835165 -0500
++++ b/fbr/Menu.cpp	2026-12-30 14:09:11.886424620 -0500
 @@ -69,7 +69,6 @@
  
  	// ---------------------------------------------------------------- Who
@@ -95,7 +95,7 @@ diff -ruN a/fbr/Menu.cpp b/fbr/Menu.cpp
  		Slider("Wet turns messy after##dm", FBR::diaperDaysMessy, 1, 10, "%d days");
 diff -ruN a/fbr/Settings.h b/fbr/Settings.h
 --- a/fbr/Settings.h	2026-12-30 13:55:58.142557838 -0500
-+++ b/fbr/Settings.h	2026-12-30 13:55:58.143814608 -0500
++++ b/fbr/Settings.h	2026-12-30 14:09:11.886315146 -0500
 @@ -33,7 +33,7 @@
  	inline Trigger lowHealth{ "LowHealth", "Low health in combat", { true }, { 40 }, { 5 }, { 15 }, { 0 } };
  	inline Trigger shock{ "Shock", "Shock spells", { true }, { 40 }, { 15 }, { 20 }, { 0 } };
@@ -132,7 +132,7 @@ diff -ruN a/fbr/Settings.h b/fbr/Settings.h
  	std::vector<PickEntry> SearchNpcs(const std::string& a_filter, std::size_t a_max);
 diff -ruN a/fbr/main.cpp b/fbr/main.cpp
 --- a/fbr/main.cpp	2026-12-30 13:55:58.142569127 -0500
-+++ b/fbr/main.cpp	2026-12-30 13:55:58.143879838 -0500
++++ b/fbr/main.cpp	2026-12-30 14:09:11.886438573 -0500
 @@ -220,8 +220,15 @@
  	{
  		if (!BaseOk(a) || a->IsPlayerRef() || SeranaManaged(a)) return false;
@@ -169,7 +169,7 @@ diff -ruN a/fbr/main.cpp b/fbr/main.cpp
  	}
  
  	int WornDiaper(RE::Actor* a)
-@@ -711,12 +718,72 @@
+@@ -711,12 +718,71 @@
  		});
  	}
  
@@ -191,9 +191,8 @@ diff -ruN a/fbr/main.cpp b/fbr/main.cpp
 +		AddLog(std::format("Enemy {} surrendered ({})", name, cause));
 +		SendFBREvent(a, "enemy_surrender");
 +		if (FBR::netEnemies) {
-+			Narrate(a, std::format(kneel ? "*{} stops fighting, drops to her knees trembling in terror and begs the player for mercy.*" DESC_ONLY :
-+			                               "*{} stops fighting and flees in blind terror, begging the player for mercy.*" DESC_ONLY,
-+				name, name));
++			if (kneel) Narrate(a, std::format("*{} stops fighting, drops to her knees trembling in terror and begs the player for mercy.*" DESC_ONLY, name, name));
++			else Narrate(a, std::format("*{} stops fighting and flees in blind terror, begging the player for mercy.*" DESC_ONLY, name, name));
 +		}
 +		const RE::ActorHandle h = a->GetHandle();
 +		const int delay = std::max(0, FBR::eSurrenderDelaySec.load()) * 1000;
@@ -242,7 +241,7 @@ diff -ruN a/fbr/main.cpp b/fbr/main.cpp
  			Result r = RollTrigger(*t);
  			if (!Any(r) || !CooldownOk(a, FBR::cooldownSec)) return;
  			r = Apply(a, r, false);
-@@ -1729,6 +1796,9 @@
+@@ -1729,6 +1795,9 @@
  		{ "iDiaperDaysWet", &FBR::diaperDaysWet, 1, 30 }, { "iDiaperDaysMessy", &FBR::diaperDaysMessy, 1, 30 },
  		{ "iPlayerFartCdSec", &FBR::playerFartCdSec, 0, 3600 }, { "iPlayerAccidentPct", &FBR::playerAccidentPct, 0, 100 }, { "iPlayerReact", &FBR::playerReact, 0, 2 },
  		{ "iELowHealthPct", &FBR::eLowHealthPct, 5, 75 },
@@ -252,7 +251,7 @@ diff -ruN a/fbr/main.cpp b/fbr/main.cpp
  	};
  	const BoolS kBools[] = {
  		{ "bEnabled", &FBR::enabled }, { "bFollowers", &FBR::followers }, { "bNpcs", &FBR::npcs }, { "bEnemies", &FBR::enemies }, { "bNetEnemies", &FBR::netEnemies }, { "bSoilOverlay", &FBR::soilOverlay },
-@@ -1738,6 +1808,7 @@
+@@ -1738,6 +1807,7 @@
  		{ "bNetPlayer", &FBR::netPlayer }, { "bNetCause", &FBR::netCause }, { "bNetActions", &FBR::netActions },
  		{ "bWitnessFollowers", &FBR::witnessFollowers }, { "bWitnessNpcs", &FBR::witnessNpcs },
  		{ "bPlayerAccident", &FBR::playerAccident },
@@ -260,7 +259,7 @@ diff -ruN a/fbr/main.cpp b/fbr/main.cpp
  	};
  	const char* kListKeys[FBR::kListCount] = { "Npc", "Blacklist", "NoStain" };
  }
-@@ -1763,6 +1834,41 @@
+@@ -1763,6 +1833,41 @@
  		SaveSettings();
  	}
  
