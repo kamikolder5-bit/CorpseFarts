@@ -73,6 +73,8 @@ jobs:
           cp build/windows/x64/releasedbg/FireAndSteamHurt.dll firesteam/SKSE/Plugins/
           mkdir -p maefarewell/SKSE/Plugins
           cp build/windows/x64/releasedbg/MaeFarewell.dll maefarewell/SKSE/Plugins/
+          mkdir -p speedcontrol/SKSE/Plugins
+          cp build/windows/x64/releasedbg/SpeedControl.dll speedcontrol/SKSE/Plugins/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -128,3 +130,8 @@ jobs:
         with:
           name: MaeFarewell-mod
           path: maefarewell/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpeedControl-mod
+          path: speedcontrol/

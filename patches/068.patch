@@ -1,0 +1,705 @@
+diff -ruN pa3/sc/Menu.cpp pb3/sc/Menu.cpp
+--- a/sc/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/sc/Menu.cpp	2026-12-30 11:07:58.680471910 -0500
+@@ -0,0 +1,155 @@
++// Speed Control menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	void Check(std::atomic<bool>& a_set, const char* a_label)
++	{
++		bool v = a_set.load();
++		if (ImGui::Checkbox(a_label, &v)) {
++			a_set = v;
++			SC::SaveSettings();
++		}
++	}
++
++	void Slider(const char* a_label, std::atomic<int>& a_set, int a_min, int a_max, const char* a_fmt = "%d%%")
++	{
++		int v = a_set.load();
++		ImGui::SliderInt(a_label, &v, a_min, a_max, a_fmt);
++		a_set = v;
++		if (ImGui::IsItemDeactivatedAfterEdit()) SC::SaveSettings();
++	}
++
++	void GroupSliders(SC::Group& g, const char* id, bool a_sneakSwim)
++	{
++		std::string p = std::string("##") + id;
++		Slider(("Walk" + p + "w").c_str(), g.walk, 25, 300);
++		Slider(("Run" + p + "r").c_str(), g.run, 25, 300);
++		Slider(("Sprint" + p + "s").c_str(), g.sprint, 25, 300);
++		if (a_sneakSwim) {
++			Slider(("Sneak" + p + "k").c_str(), g.sneak, 25, 300);
++			Slider(("Swim" + p + "m").c_str(), g.swim, 25, 300);
++		}
++		if (ImGui::Button(("Reset to 100%" + p + "x").c_str())) {
++			g.walk = g.run = g.sprint = g.sneak = g.swim = 100;
++			SC::SaveSettings();
++		}
++	}
++
++	void __stdcall RenderPlayer()
++	{
++		Check(SC::player.on, "Change my speed##pon");
++		ImGui::TextDisabled("100%% = vanilla. Only you are changed, NPCs stay vanilla.");
++		ImGui::Text("Right now: %d%%", SC::playerPct.load());
++		if (SC::player.on) {
++			GroupSliders(SC::player, "pl", true);
++			Slider("With weapon drawn (on top)##pdr", SC::playerDrawn, 50, 200);
++		}
++	}
++
++	void __stdcall RenderFollowers()
++	{
++		Check(SC::followers.on, "Change all followers' speed##fon");
++		ImGui::TextDisabled("Every active follower, from any framework (vanilla, SeverActions, Loona...).");
++		if (SC::followers.on) GroupSliders(SC::followers, "fo", true);
++	}
++
++	void __stdcall RenderClose()
++	{
++		if (!SC::pkgFound) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "SpeedControl.esp is not active: close follow won't work.");
++		if (!SC::papyrusUtil) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "PapyrusUtil not found: close follow won't work.");
++		ImGui::TextWrapped("Pick how each follower follows you. Your choices are saved and kept for every save.");
++		ImGui::TextDisabled("Close follow: stays right behind you. Match my pace: speeds up to keep up instead of stopping and lagging.");
++		ImGui::Separator();
++
++		std::scoped_lock l(SC::lock);
++		if (SC::rows.empty()) ImGui::TextDisabled("No followers with you right now.");
++		static const char* kDist[] = { "Vanilla", "Close", "Very close" };
++		for (auto& r : SC::rows) {
++			auto it = std::find_if(SC::entries.begin(), SC::entries.end(), [&](auto& e) { return e.key == r.key; });
++			int  dist = it != SC::entries.end() ? it->dist : SC::kVanilla;
++			bool pace = it != SC::entries.end() && it->pace;
++			ImGui::PushID(r.key.c_str());
++			ImGui::Text("%s%s%s", r.name.c_str(), r.nearby ? "" : "  (not nearby)", r.waiting ? "  (waiting)" : "");
++			ImGui::SameLine(260);
++			ImGui::SetNextItemWidth(120);
++			bool changed = ImGui::Combo("##d", &dist, kDist, 3);
++			ImGui::SameLine();
++			changed |= ImGui::Checkbox("Match my pace##p", &pace);
++			if (r.nearby) {
++				ImGui::SameLine();
++				ImGui::TextDisabled("%d%%", r.speedPct);
++			}
++			if (changed) {
++				if (it == SC::entries.end()) {
++					SC::entries.push_back({ r.key, r.name, dist, pace });
++				} else {
++					it->dist = dist;
++					it->pace = pace;
++					it->name = r.name;
++				}
++				std::erase_if(SC::entries, [](auto& e) { return e.dist == SC::kVanilla && !e.pace; });
++				SC::SaveSettings();
++			}
++			ImGui::PopID();
++		}
++		ImGui::SeparatorText("Catching up");
++		Slider("Max extra speed when behind##cmx", SC::catchUpMax, 0, 150);
++		Slider("Extra speed per 100 units behind##crt", SC::catchUpRate, 5, 100);
++	}
++
++	void __stdcall RenderBeasts()
++	{
++		ImGui::SeparatorText("Werewolves (you and NPCs)");
++		Check(SC::werewolf.on, "Change werewolf speed##won");
++		if (SC::werewolf.on) GroupSliders(SC::werewolf, "ww", false);
++		ImGui::SeparatorText("Horses (yours and your followers')");
++		Check(SC::horse.on, "Change horse speed##hon");
++		if (SC::horse.on) GroupSliders(SC::horse, "ho", false);
++		ImGui::TextDisabled("Vampire lords and other creatures are never changed.");
++	}
++
++	void __stdcall RenderNpcs()
++	{
++		Check(SC::npc.on, "Change everyone else's speed (townsfolk, enemies)##non");
++		ImGui::TextDisabled("Off = vanilla. Only people, not creatures.");
++		if (SC::npc.on) GroupSliders(SC::npc, "np", true);
++	}
++
++	void __stdcall RenderTools()
++	{
++		ImGui::TextWrapped("Takes every speed change this mod made off everyone loaded. Use it before uninstalling.");
++		if (ImGui::Button("Undo all speed changes")) {
++			SC::player.on = SC::followers.on = SC::werewolf.on = SC::horse.on = SC::npc.on = false;
++			SC::SaveSettings();
++			SC::resetRequest = true;
++		}
++		Check(SC::notify, "Notifications##nt");
++	}
++}
++
++namespace SC
++{
++	void RegisterMenu()
++	{
++		if (!GetModuleHandleW(L"SKSEMenuFramework") || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu (edit the ini instead)");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Speed Control");
++		SKSEMenuFramework::AddSectionItem("Player", RenderPlayer);
++		SKSEMenuFramework::AddSectionItem("Followers", RenderFollowers);
++		SKSEMenuFramework::AddSectionItem("Close Follow & Pace", RenderClose);
++		SKSEMenuFramework::AddSectionItem("Werewolves & Horses", RenderBeasts);
++		SKSEMenuFramework::AddSectionItem("Other NPCs", RenderNpcs);
++		SKSEMenuFramework::AddSectionItem("Tools", RenderTools);
++		logger::info("Menu registered");
++	}
++}
+diff -ruN pa3/sc/Settings.h pb3/sc/Settings.h
+--- a/sc/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ b/sc/Settings.h	2026-12-30 11:07:58.680481641 -0500
+@@ -0,0 +1,60 @@
++#pragma once
++// Speed Control: movement speed for the player, followers, werewolves and horses, plus
++// "close follow" and "match my pace" for the followers you pick.
++#include <atomic>
++#include <mutex>
++#include <string>
++#include <vector>
++
++namespace SC
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/SpeedControl.ini";
++	inline constexpr auto kEsp = "SpeedControl.esp";
++
++	struct Group
++	{
++		std::atomic<bool> on{ false };
++		std::atomic<int>  walk{ 100 }, run{ 100 }, sprint{ 100 }, sneak{ 100 }, swim{ 100 };
++	};
++
++	inline Group player, followers, werewolf, horse, npc;
++	inline std::atomic<int> playerDrawn{ 100 };   // extra multiplier while the player's weapon is out
++
++	// close follow / pace
++	inline std::atomic<int>  catchUpMax{ 60 };    // max extra speed when a follower falls behind (%)
++	inline std::atomic<int>  catchUpRate{ 25 };   // extra % per 100 units behind
++	inline std::atomic<bool> notify{ true };
++
++	enum Dist : int { kVanilla = 0, kClose = 1, kVeryClose = 2 };
++
++	// a follower picked in the menu (saved in the ini, by plugin + id)
++	struct Entry
++	{
++		std::string key;    // Plugin.esp|0xID
++		std::string name;
++		int         dist{ kVanilla };
++		bool        pace{ false };
++	};
++
++	// what the menu shows (filled by the game thread)
++	struct Row
++	{
++		std::string key;
++		std::string name;
++		bool        nearby{ false };
++		bool        waiting{ false };
++		int         speedPct{ 100 };
++	};
++
++	inline std::recursive_mutex lock;
++	inline std::vector<Entry> entries;   // guarded by lock
++	inline std::vector<Row>   rows;      // guarded by lock
++	inline std::atomic<int>   playerPct{ 100 };
++	inline std::atomic<bool>  pkgFound{ false };
++	inline std::atomic<bool>  papyrusUtil{ false };
++	inline std::atomic<bool>  resetRequest{ false };
++
++	void LoadSettings();
++	void SaveSettings();
++	void RegisterMenu();
++}
+diff -ruN pa3/sc/main.cpp pb3/sc/main.cpp
+--- a/sc/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/sc/main.cpp	2026-12-30 11:07:58.680449574 -0500
+@@ -0,0 +1,456 @@
++// Speed Control: changes movement speed (SpeedMult) of the player, followers, werewolves and
++// horses by movement state, and gives picked followers a closer follow package (PapyrusUtil
++// package override) and a catch-up boost so they keep your pace. Normal NPCs stay vanilla.
++#include "Settings.h"
++
++#include <cctype>
++#include <unordered_map>
++#include <unordered_set>
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	constexpr std::uint32_t kSaveID = 'SPDC';
++	constexpr std::uint32_t kSaveVersion = 1;
++	constexpr RE::FormID    kWerewolfRace = 0x000CDD84;
++	constexpr RE::FormID    kPkgClose = 0x800;
++	constexpr RE::FormID    kPkgVeryClose = 0x801;
++
++	std::mutex                             g_appliedLock;
++	std::unordered_map<RE::FormID, float>  g_applied;      // SpeedMult change we added, per actor (saved)
++	std::unordered_map<RE::FormID, RE::TESPackage*> g_override;  // close follow package we put on
++	std::unordered_set<RE::FormID>         g_cleaned;      // old overrides removed since load
++	RE::TESPackage*                        g_close = nullptr;
++	RE::TESPackage*                        g_veryClose = nullptr;
++	RE::TESRace*                           g_vampLord = nullptr;
++
++	// -------------------------------------------------------------- helpers
++	std::string KeyOf(RE::TESForm* a_form)
++	{
++		const auto id = a_form->GetFormID();
++		auto file = a_form->GetFile(0);
++		if (!file || (id >> 24) == 0xFF) return std::format("FF|0x{:08X}", id);
++		const auto local = file->IsLight() ? (id & 0xFFF) : (id & 0xFFFFFF);
++		return std::format("{}|0x{:X}", file->GetFilename(), local);
++	}
++
++	bool IsFollowing(RE::Actor* a)
++	{
++		return a->IsPlayerTeammate() && !a->IsDead() &&
++		       a->AsActorValueOwner()->GetActorValue(RE::ActorValue::kWaitingForPlayer) <= 0.0f;
++	}
++
++	bool IsWerewolf(RE::Actor* a)
++	{
++		auto race = a->GetRace();
++		return race && race->GetFormID() == kWerewolfRace;
++	}
++
++	bool PlayerMoving()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto s = pc->AsActorState()->actorState1;
++		if (s.movingForward || s.movingBack || s.movingLeft || s.movingRight) return true;
++		RE::NiPointer<RE::Actor> mount;
++		if (pc->GetMount(mount) && mount) {
++			auto m = mount->AsActorState()->actorState1;
++			return m.movingForward || m.movingBack || m.movingLeft || m.movingRight;
++		}
++		return false;
++	}
++
++	int StatePct(RE::Actor* a, const SC::Group& g)
++	{
++		const auto s = a->AsActorState()->actorState1;
++		if (s.swimming) return g.swim;
++		if (s.sneaking) return g.sneak;
++		if (s.sprinting) return g.sprint;
++		if (s.walking || !s.running) return g.walk;
++		return g.run;
++	}
++
++	// Moves the actor's SpeedMult by the difference to the wanted change, then nudges carry
++	// weight so the game recalculates the movement speed right away.
++	void Apply(RE::Actor* a, float a_target)
++	{
++		const auto id = a->GetFormID();
++		float      cur = 0.0f;
++		{
++			std::scoped_lock l(g_appliedLock);
++			if (auto it = g_applied.find(id); it != g_applied.end()) cur = it->second;
++		}
++		if (std::abs(a_target - cur) < 0.5f) return;
++		auto av = a->AsActorValueOwner();
++		av->ModActorValue(RE::ActorValue::kSpeedMult, a_target - cur);
++		av->ModActorValue(RE::ActorValue::kCarryWeight, 0.1f);
++		av->ModActorValue(RE::ActorValue::kCarryWeight, -0.1f);
++		std::scoped_lock l(g_appliedLock);
++		if (std::abs(a_target) < 0.5f) g_applied.erase(id);
++		else g_applied[id] = a_target;
++	}
++
++	float Quant(float a_pct) { return std::round((a_pct - 100.0f) / 5.0f) * 5.0f; }
++
++	// -------------------------------------------------------------- package overrides (PapyrusUtil)
++	void CallActorUtil(const char* a_fn, RE::Actor* a, RE::TESPackage* p, bool a_add)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !p) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		if (a_add) {
++			auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a), static_cast<RE::TESPackage*>(p), static_cast<std::int32_t>(100), static_cast<std::int32_t>(0));
++			vm->DispatchStaticCall("ActorUtil", a_fn, args, cb);
++		} else {
++			auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(a), static_cast<RE::TESPackage*>(p));
++			vm->DispatchStaticCall("ActorUtil", a_fn, args, cb);
++		}
++	}
++
++	void SetOverride(RE::Actor* a, RE::TESPackage* a_want)
++	{
++		const auto id = a->GetFormID();
++		if (!g_cleaned.contains(id)) {  // overrides left in the save from last time
++			g_cleaned.insert(id);
++			CallActorUtil("RemovePackageOverride", a, g_close, false);
++			CallActorUtil("RemovePackageOverride", a, g_veryClose, false);
++			g_override.erase(id);
++			if (a_want) {
++				CallActorUtil("AddPackageOverride", a, a_want, true);
++				g_override[id] = a_want;
++			}
++			a->EvaluatePackage();
++			return;
++		}
++		auto it = g_override.find(id);
++		RE::TESPackage* have = it != g_override.end() ? it->second : nullptr;
++		if (have == a_want) return;
++		if (have) CallActorUtil("RemovePackageOverride", a, have, false);
++		if (a_want) CallActorUtil("AddPackageOverride", a, a_want, true);
++		if (a_want) g_override[id] = a_want;
++		else g_override.erase(id);
++		a->EvaluatePackage();
++	}
++
++	// -------------------------------------------------------------- tick
++	void ResetAll()
++	{
++		std::vector<std::pair<RE::FormID, float>> all;
++		{
++			std::scoped_lock l(g_appliedLock);
++			all.assign(g_applied.begin(), g_applied.end());
++		}
++		for (auto& [id, d] : all) {
++			if (auto a = RE::TESForm::LookupByID<RE::Actor>(id)) Apply(a, 0.0f);
++		}
++		std::vector<RE::FormID> ov;
++		for (auto& [id, p] : g_override) ov.push_back(id);
++		for (auto id : ov) {
++			if (auto a = RE::TESForm::LookupByID<RE::Actor>(id)) SetOverride(a, nullptr);
++		}
++		if (SC::notify) RE::DebugNotification("Speed Control: all speed changes undone.");
++		logger::info("Reset: {} speed changes, {} overrides removed", all.size(), ov.size());
++	}
++
++	void Tick()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto lists = RE::ProcessLists::GetSingleton();
++		if (!pc || !lists || !pc->Is3DLoaded()) return;
++		if (SC::resetRequest.exchange(false)) {
++			ResetAll();
++			return;
++		}
++
++		std::vector<SC::Entry> entries;
++		{
++			std::scoped_lock l(SC::lock);
++			entries = SC::entries;
++		}
++		auto findEntry = [&](const std::string& k) -> const SC::Entry* {
++			for (auto& e : entries) if (e.key == k) return &e;
++			return nullptr;
++		};
++
++		// player (when not riding: then the horse carries the speed)
++		RE::NiPointer<RE::Actor> pMount;
++		const bool riding = pc->GetMount(pMount) && pMount;
++		float playerPct = 100.0f;
++		if (IsWerewolf(pc)) {
++			if (SC::werewolf.on) playerPct = static_cast<float>(StatePct(pc, SC::werewolf));
++		} else if (SC::player.on && !riding) {
++			playerPct = static_cast<float>(StatePct(pc, SC::player));
++			if (pc->AsActorState()->IsWeaponDrawn()) playerPct = playerPct * SC::playerDrawn / 100.0f;
++		}
++		Apply(pc, Quant(playerPct));
++		SC::playerPct = static_cast<int>(std::round(playerPct));
++		const bool moving = PlayerMoving();
++
++		std::vector<SC::Row> rows;
++		std::unordered_set<std::string> seenKeys;
++		const auto pcPos = pc->GetPosition();
++
++		for (auto& h : lists->highActorHandles) {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!a || a == pc || a->IsDead() || !a->Is3DLoaded()) continue;
++			float pct = 100.0f;
++			RE::TESPackage* wantPkg = nullptr;
++
++			if (a->IsPlayerTeammate()) {
++				const auto key = KeyOf(a);
++				const auto* e = findEntry(key);
++				const bool following = IsFollowing(a);
++				if (IsWerewolf(a)) {
++					if (SC::werewolf.on) pct = static_cast<float>(StatePct(a, SC::werewolf));
++				} else if (SC::followers.on) {
++					pct = static_cast<float>(StatePct(a, SC::followers));
++				}
++				RE::NiPointer<RE::Actor> fMount;
++				const bool fRiding = a->GetMount(fMount) && fMount;
++				if (e && following && !fRiding) {
++					if (e->dist == SC::kClose) wantPkg = g_close;
++					else if (e->dist == SC::kVeryClose) wantPkg = g_veryClose;
++					if (e->pace && !a->IsInCombat()) {
++						pct = pct * playerPct / 100.0f;  // move like you do
++						const float start = e->dist == SC::kVeryClose ? 200.0f : e->dist == SC::kClose ? 280.0f : 480.0f;
++						const float dist = a->GetPosition().GetDistance(pcPos);
++						if (moving && dist > start) {
++							pct += std::min(static_cast<float>(SC::catchUpMax), (dist - start) / 100.0f * SC::catchUpRate);
++						}
++					}
++				}
++				if (SC::papyrusUtil && (e || g_override.contains(a->GetFormID()))) SetOverride(a, wantPkg);
++				SC::Row r;
++				r.key = key;
++				r.name = a->GetDisplayFullName();
++				r.nearby = true;
++				r.waiting = !following;
++				r.speedPct = static_cast<int>(std::round(100.0f + Quant(pct)));
++				rows.push_back(std::move(r));
++				seenKeys.insert(key);
++			} else if (a->IsAMount()) {
++				RE::NiPointer<RE::Actor> rider;
++				if (SC::horse.on && a->GetMountedBy(rider) && rider && (rider.get() == pc || rider->IsPlayerTeammate()) && a->HasKeywordString("ActorTypeHorse")) {
++					pct = static_cast<float>(StatePct(a, SC::horse));
++				}
++			} else if (IsWerewolf(a)) {
++				if (SC::werewolf.on) pct = static_cast<float>(StatePct(a, SC::werewolf));
++			} else if (SC::npc.on && a->HasKeywordString("ActorTypeNPC") && a->GetRace() != g_vampLord) {
++				pct = static_cast<float>(StatePct(a, SC::npc));
++			}
++			Apply(a, Quant(pct));
++		}
++
++		// picked followers that aren't here right now still show in the menu
++		for (auto& e : entries) {
++			if (seenKeys.contains(e.key)) continue;
++			SC::Row r;
++			r.key = e.key;
++			r.name = e.name;
++			rows.push_back(std::move(r));
++		}
++		std::scoped_lock l(SC::lock);
++		SC::rows = std::move(rows);
++	}
++
++	void StartTimer()
++	{
++		std::thread([]() {
++			for (;;) {
++				std::this_thread::sleep_for(150ms);
++				if (auto task = SKSE::GetTaskInterface()) task->AddTask([]() { Tick(); });
++			}
++		}).detach();
++	}
++
++	// -------------------------------------------------------------- save
++	void OnSave(SKSE::SerializationInterface* s)
++	{
++		if (!s->OpenRecord(kSaveID, kSaveVersion)) return;
++		std::scoped_lock l(g_appliedLock);
++		const std::uint32_t n = static_cast<std::uint32_t>(g_applied.size());
++		s->WriteRecordData(n);
++		for (auto& [id, d] : g_applied) {
++			s->WriteRecordData(id);
++			s->WriteRecordData(d);
++		}
++	}
++
++	void OnLoad(SKSE::SerializationInterface* s)
++	{
++		std::uint32_t type, version, length;
++		std::scoped_lock l(g_appliedLock);
++		g_applied.clear();
++		while (s->GetNextRecordInfo(type, version, length)) {
++			if (type != kSaveID) continue;
++			std::uint32_t n = 0;
++			s->ReadRecordData(n);
++			for (std::uint32_t i = 0; i < n; ++i) {
++				RE::FormID id = 0;
++				float      d = 0;
++				s->ReadRecordData(id);
++				s->ReadRecordData(d);
++				if (s->ResolveFormID(id, id)) g_applied[id] = d;
++			}
++		}
++		logger::info("Loaded {} speed changes from the save", g_applied.size());
++	}
++
++	void OnRevert(SKSE::SerializationInterface*)
++	{
++		std::scoped_lock l(g_appliedLock);
++		g_applied.clear();
++	}
++
++	// -------------------------------------------------------------- startup
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kPreLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
++			g_override.clear();
++			g_cleaned.clear();
++		}
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			auto dh = RE::TESDataHandler::GetSingleton();
++			g_close = dh->LookupForm<RE::TESPackage>(kPkgClose, SC::kEsp);
++			g_veryClose = dh->LookupForm<RE::TESPackage>(kPkgVeryClose, SC::kEsp);
++			g_vampLord = dh->LookupForm<RE::TESRace>(0x283A, "Dawnguard.esm");
++			SC::pkgFound = g_close && g_veryClose;
++			SC::papyrusUtil = GetModuleHandleW(L"PapyrusUtil") != nullptr;
++			SC::RegisterMenu();
++			StartTimer();
++			logger::info("Ready (packages {}, PapyrusUtil {})", SC::pkgFound.load(), SC::papyrusUtil.load());
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "SpeedControl.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++		return s;
++	}
++
++	struct BoolKey { const char* key; std::atomic<bool>* value; };
++	struct IntKey { const char* key; std::atomic<int>* value; int lo, hi; };
++
++	std::vector<BoolKey> Bools()
++	{
++		return { { "bPlayer", &SC::player.on }, { "bFollowers", &SC::followers.on }, { "bWerewolf", &SC::werewolf.on },
++			{ "bHorse", &SC::horse.on }, { "bNPCs", &SC::npc.on }, { "bNotify", &SC::notify } };
++	}
++
++	std::vector<IntKey> Ints()
++	{
++		std::vector<IntKey> v;
++		const std::pair<const char*, SC::Group*> groups[] = { { "Player", &SC::player }, { "Followers", &SC::followers },
++			{ "Werewolf", &SC::werewolf }, { "Horse", &SC::horse }, { "NPCs", &SC::npc } };
++		static std::vector<std::string> names;  // keeps the key strings alive
++		if (names.empty()) {
++			for (auto& [n, g] : groups) {
++				for (auto s : { "Walk", "Run", "Sprint", "Sneak", "Swim" }) names.push_back(std::format("i{}{}", n, s));
++			}
++		}
++		size_t i = 0;
++		for (auto& [n, g] : groups) {
++			v.push_back({ names[i++].c_str(), &g->walk, 25, 300 });
++			v.push_back({ names[i++].c_str(), &g->run, 25, 300 });
++			v.push_back({ names[i++].c_str(), &g->sprint, 25, 300 });
++			v.push_back({ names[i++].c_str(), &g->sneak, 25, 300 });
++			v.push_back({ names[i++].c_str(), &g->swim, 25, 300 });
++		}
++		v.push_back({ "iPlayerWeaponDrawn", &SC::playerDrawn, 50, 200 });
++		v.push_back({ "iCatchUpMax", &SC::catchUpMax, 0, 150 });
++		v.push_back({ "iCatchUpRate", &SC::catchUpRate, 5, 100 });
++		return v;
++	}
++}
++
++namespace SC
++{
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		const auto    bools = Bools();
++		const auto    ints = Ints();
++		std::scoped_lock l(lock);
++		entries.clear();
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) continue;
++			const auto k = Trim(line.substr(0, eq));
++			const auto val = Trim(line.substr(eq + 1));
++			if (k == "Follower") {
++				// Plugin.esp|0xID|dist|pace|Name
++				std::vector<std::string> parts;
++				size_t                   start = 0;
++				for (int i = 0; i < 4; ++i) {
++					auto bar = val.find('|', start);
++					if (bar == std::string::npos) break;
++					parts.push_back(val.substr(start, bar - start));
++					start = bar + 1;
++				}
++				parts.push_back(val.substr(start));
++				if (parts.size() < 5) continue;
++				Entry e;
++				e.key = Trim(parts[0]) + "|" + Trim(parts[1]);
++				try {
++					e.dist = std::clamp(std::stoi(parts[2]), 0, 2);
++					e.pace = std::stoi(parts[3]) != 0;
++				} catch (...) {
++					continue;
++				}
++				e.name = Trim(parts[4]);
++				entries.push_back(std::move(e));
++				continue;
++			}
++			int v = 0;
++			try { v = std::stoi(val); } catch (...) { continue; }
++			for (auto& s : ints) if (k == s.key) *s.value = std::clamp(v, s.lo, s.hi);
++			for (auto& s : bools) if (k == s.key) *s.value = v != 0;
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) {
++			logger::warn("Could not save {}", kIniPath);
++			return;
++		}
++		f << "[Speed Control]\n; Percentages: 100 = vanilla.\n";
++		for (auto& s : Bools()) f << s.key << " = " << int(s.value->load()) << "\n";
++		for (auto& s : Ints()) f << s.key << " = " << s.value->load() << "\n";
++		f << "\n[Followers]\n; Plugin|0xID|distance (0 vanilla, 1 close, 2 very close)|match pace (0/1)|name\n";
++		std::scoped_lock l(lock);
++		for (auto& e : entries) f << "Follower = " << e.key << "|" << e.dist << "|" << int(e.pace) << "|" << e.name << "\n";
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	SC::LoadSettings();
++	SC::SaveSettings();
++	auto ser = SKSE::GetSerializationInterface();
++	ser->SetUniqueID(kSaveID);
++	ser->SetSaveCallback(OnSave);
++	ser->SetLoadCallback(OnLoad);
++	ser->SetRevertCallback(OnRevert);
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	logger::info("Speed Control loaded");
++	return true;
++}
+diff -ruN pa3/xmake.lua pb3/xmake.lua
+--- a/xmake.lua	2026-12-30 11:07:58.678069144 -0500
++++ b/xmake.lua	2026-12-30 11:07:58.680481641 -0500
+@@ -173,3 +173,18 @@
+     add_files("mf/**.cpp")
+     add_includedirs("mf", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Speed Control (movement speed + close follow for picked followers)
++target("SpeedControl")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "SpeedControl",
++        author = "CorpseFarts",
++        description = "Movement speed for the player, followers, werewolves and horses; close follow"
++    })
++
++    add_files("sc/**.cpp")
++    add_headerfiles("sc/**.h")
++    add_includedirs("sc", "src")
++    set_pcxxheader("src/pch.h")
