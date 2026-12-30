@@ -1,0 +1,48 @@
+diff -ruN pa2/fbr/main.cpp pb2/fbr/main.cpp
+--- a/fbr/main.cpp	2026-12-29 23:11:22.163447711 -0500
++++ b/fbr/main.cpp	2026-12-29 23:11:22.186057117 -0500
+@@ -841,6 +841,20 @@
+ 		return best;
+ 	}
+ 
++	// "herself" / "himself" for the player's current sex
++	const char* PlayerSelf()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto base = pc ? pc->GetActorBase() : nullptr;
++		return base && base->GetSex() == RE::SEX::kFemale ? "herself" : "himself";
++	}
++	const char* PlayerHe()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto base = pc ? pc->GetActorBase() : nullptr;
++		return base && base->GetSex() == RE::SEX::kFemale ? "she" : "he";
++	}
++
+ 	void WitnessReact(bool accident)
+ 	{
+ 		if (!g_skyrimNet || !FBR::net || !FBR::netPlayer) return;
+@@ -851,12 +865,12 @@
+ 				const std::string p = pc->GetDisplayFullName();
+ 				auto w = FartWitness();
+ 				if (!w) {
+-					NetEvent(pc, accident ? std::format("{} tried to push out a fart, but a long, wet one came out and she soiled herself.", p) : std::format("{} let out a short fart.", p));
++					NetEvent(pc, accident ? std::format("{} tried to push out a fart, but a long, wet one came out and {} soiled {}.", p, PlayerHe(), PlayerSelf()) : std::format("{} let out a short fart.", p));
+ 					return;
+ 				}
+ 				const std::string n = w->GetDisplayFullName();
+ 				Narrate(w, accident ?
+-					std::format("*{} tried to push out a fart, but a long, wet one came out instead and she soiled herself, right next to {}. {} reacts to it in a short line: disgust, awkwardness, teasing or pretending not to notice.*", p, n, n) :
++					std::format("*{} tried to push out a fart, but a long, wet one came out instead and {} soiled {}, right next to {}. {} reacts to it in a short line: disgust, awkwardness, teasing or pretending not to notice.*", p, PlayerHe(), PlayerSelf(), n, n) :
+ 					std::format("*{} just let out a short fart right next to {}. {} reacts to it in a short line: laughing, teasing or wrinkling their nose.*", p, n, n));
+ 			});
+ 		});
+@@ -877,7 +891,7 @@
+ 			PlayLongFart(pc);
+ 			ShakeCamera(0.35f, 0.7f);
+ 			if (!IsSoiled(pc)) ApplySoil(pc, FBR::soilMinHours, FBR::soilMaxHours);
+-			AddLog("Player: a long fart came out and she soiled herself");
++			AddLog(std::format("Player: a long fart came out and {} soiled {}", PlayerHe(), PlayerSelf()));
+ 			SendAccidentEvent(pc, "player_soiled", false, true);
+ 			PlayerReact(true);
+ 			WitnessReact(true);
