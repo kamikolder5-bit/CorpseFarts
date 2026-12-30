@@ -1,0 +1,304 @@
+diff -ruN a/fbr/Menu.cpp b/fbr/Menu.cpp
+--- a/fbr/Menu.cpp	2026-12-30 13:55:58.142529884 -0500
++++ b/fbr/Menu.cpp	2026-12-30 13:55:58.143835165 -0500
+@@ -69,7 +69,6 @@
+ 
+ 	// ---------------------------------------------------------------- Who
+ 	char g_search[64] = "";
+-	char g_searchBl[64] = "";
+ 
+ 	std::map<std::size_t, FBR::ListedNpc> g_editing;  // NPC settings being dragged
+ 
+@@ -150,21 +149,25 @@
+ 
+ 	void __stdcall RenderWho()
+ 	{
+-		ImGui::SeparatorText("Followers");
+-		Check(FBR::followers, "Affect my female followers##fol");
+-		if (ImGui::CollapsingHeader("Follower blacklist (never affected)")) {
+-			ListUi(FBR::kListBlacklist, "Nobody blacklisted.");
+-			Picker(g_searchBl, sizeof(g_searchBl), FBR::kListBlacklist, "bl");
+-		}
+-		ImGui::SeparatorText("NPCs");
+-		Check(FBR::npcs, "Affect the NPCs on my list##npc");
+-		if (ImGui::CollapsingHeader("NPC list", ImGuiTreeNodeFlags_DefaultOpen)) {
+-			ListUi(FBR::kListNpcs, "No NPCs added.");
++		ImGui::SeparatorText("My list");
++		ImGui::TextDisabled("Only the women on this list are affected: followers or any NPC. Add or remove whoever you want.");
++		ImGui::TextDisabled("Serana has her own section, and Loona is handled by Loona Companion.");
++		static std::string s_added;
++		if (ImGui::Button("Add my current followers")) {
++			const int n = FBR::AddCurrentFollowers();
++			s_added = n ? std::format("Added {} follower(s).", n) : "No new female followers nearby.";
++		}
++		if (!s_added.empty()) {
++			ImGui::SameLine();
++			ImGui::TextDisabled("%s", s_added.c_str());
++		}
++		if (ImGui::CollapsingHeader("Women on my list", ImGuiTreeNodeFlags_DefaultOpen)) {
++			ListUi(FBR::kListNpcs, "Nobody added yet.");
+ 			Picker(g_search, sizeof(g_search), FBR::kListNpcs, "np");
+ 		}
+ 		ImGui::SeparatorText("Enemies");
+ 		Check(FBR::enemies, "Affect female enemies (women fighting you)##ene");
+-		ImGui::TextDisabled("Adult women hostile to you. Followers, listed NPCs and Serana keep their own settings.");
++		ImGui::TextDisabled("Adult women hostile to you. Women on your list and Serana keep their own settings.");
+ 		ImGui::TextDisabled("Their chances are in Triggers > Enemies.");
+ 	}
+ 
+@@ -180,7 +183,7 @@
+ 		ImGui::SeparatorText("Shock spells");
+ 		TriggerUi(FBR::shock, true, true, true, false);
+ 		ImGui::SeparatorText("Random leak");
+-		ImGui::TextDisabled("Followers and listed NPCs (not Serana, not the player). Each woman rolls on her own timer.");
++		ImGui::TextDisabled("Women on your list (not Serana, not the player). Each woman rolls on her own timer.");
+ 		TriggerUi(FBR::rnd, false, false, true, true);
+ 		if (FBR::rnd.on) {
+ 			Slider("Fart every (average)##rh", FBR::rndHours, 1, 48, "%d game hours");
+@@ -202,6 +205,28 @@
+ 			TriggerUi(FBR::eShock, true, true, true, false);
+ 			ImGui::TreePop();
+ 		}
++		if (ImGui::TreeNode("Enemy: surrender in terror")) {
++			ImGui::TextDisabled("Rolled first whenever an enemy trigger above fires (fear, low health, shock).");
++			Check(FBR::eSurrender, "Enemies can surrender##esu");
++			if (FBR::eSurrender) {
++				ImGui::Indent();
++				Slider("Chance to surrender##esp", FBR::eSurrenderPct, 0, 100, "%d%%");
++				const char* modes[] = { "Kneel and tremble", "Flee in terror" };
++				int m = FBR::eSurrenderMode;
++				if (ImGui::Combo("How she gives up##esm", &m, modes, 2)) {
++					FBR::eSurrenderMode = m;
++					FBR::SaveSettings();
++				}
++				if (FBR::eSurrenderMode == 0) Slider("Stays kneeling##esk", FBR::eSurrenderKneelSec, 0, 600, "%d s (0 = forever)");
++				Check(FBR::eSurrenderSheathe, "She puts her weapon away##ess");
++				Slider("Accident after##esd", FBR::eSurrenderDelaySec, 0, 30, "%d s");
++				Slider("Poop (PNO poop + stain)##espo", FBR::eSurrenderPoopPct, 0, 100, "%d%%");
++				Slider("Pee (PNO wet self)##espe", FBR::eSurrenderPeePct, 0, 100, "%d%%");
++				ImGui::TextDisabled("She won't attack you again. If you hit her, she runs away.");
++				ImGui::Unindent();
++			}
++			ImGui::TreePop();
++		}
+ 		ImGui::SeparatorText("Player hit by shock");
+ 		ImGui::TextDisabled("Only if your character is a woman.");
+ 		TriggerUi(FBR::playerShock, true, true, true, false);
+@@ -377,7 +402,7 @@
+ 			return;
+ 		}
+ 		Check(FBR::diapersOn, "Enable diapers##den");
+-		Check(FBR::diapersOthers, "Also for other followers / NPCs (not only Serana)##dot");
++		Check(FBR::diapersOthers, "Also for the women on my list (not only Serana)##dot");
+ 		ImGui::TextDisabled("Give a woman a Clean diaper and she puts it on herself.");
+ 		Slider("Clean turns wet after##dw", FBR::diaperDaysWet, 1, 10, "%d days");
+ 		Slider("Wet turns messy after##dm", FBR::diaperDaysMessy, 1, 10, "%d days");
+diff -ruN a/fbr/Settings.h b/fbr/Settings.h
+--- a/fbr/Settings.h	2026-12-30 13:55:58.142557838 -0500
++++ b/fbr/Settings.h	2026-12-30 13:55:58.143814608 -0500
+@@ -33,7 +33,7 @@
+ 	inline Trigger lowHealth{ "LowHealth", "Low health in combat", { true }, { 40 }, { 5 }, { 15 }, { 0 } };
+ 	inline Trigger shock{ "Shock", "Shock spells", { true }, { 40 }, { 15 }, { 20 }, { 0 } };
+ 	inline Trigger playerShock{ "PlayerShock", "Player hit by shock (female player only)", { true }, { 25 }, { 0 }, { 10 }, { 0 } };
+-	inline Trigger rnd{ "Random", "Random leak (followers and listed NPCs)", { false }, { 0 }, { 0 }, { 10 }, { 30 } };
++	inline Trigger rnd{ "Random", "Random leak (women on my list)", { false }, { 0 }, { 0 }, { 10 }, { 30 } };
+ 	inline std::atomic<int> rndHours{ 4 };      // fart: average game hours between rolls, per woman
+ 	inline std::atomic<int> rndSoilHours{ 24 }; // soil: average game hours between rolls, per woman
+ 	inline Trigger* const kTriggers[] = { &fear, &lowHealth, &shock, &playerShock, &rnd };
+@@ -45,6 +45,16 @@
+ 	inline Trigger* const kEnemyTriggers[] = { &eFear, &eLowHealth, &eShock };
+ 	inline std::atomic<int> eLowHealthPct{ 25 };
+ 
++	// ---- Enemy surrender (rolled first on any enemy trigger)
++	inline std::atomic<bool> eSurrender{ true };
++	inline std::atomic<int>  eSurrenderPct{ 30 };
++	inline std::atomic<int>  eSurrenderMode{ 0 };      // 0 kneel and tremble, 1 flee in terror
++	inline std::atomic<bool> eSurrenderSheathe{ true };
++	inline std::atomic<int>  eSurrenderKneelSec{ 60 }; // kneel: then she gets up and flees (0 = stays down)
++	inline std::atomic<int>  eSurrenderDelaySec{ 4 };  // seconds before the accident
++	inline std::atomic<int>  eSurrenderPoopPct{ 70 };  // PNO poop + stain
++	inline std::atomic<int>  eSurrenderPeePct{ 50 };   // PNO pee
++
+ 	// ---- Soil stain
+ 	inline std::atomic<bool> soilOverlay{ true };
+ 	inline std::atomic<int>  soilAlpha{ 100 };
+@@ -151,6 +161,7 @@
+ 
+ 	std::vector<ListedNpc> GetList(int a_list);
+ 	void                   AddToList(int a_list, const PickEntry& a_npc);
++	int                    AddCurrentFollowers();
+ 	void                   RemoveFromList(int a_list, std::size_t a_index);
+ 	void                   SetListed(int a_list, std::size_t a_index, const ListedNpc& a_npc);
+ 	std::vector<PickEntry> SearchNpcs(const std::string& a_filter, std::size_t a_max);
+diff -ruN a/fbr/main.cpp b/fbr/main.cpp
+--- a/fbr/main.cpp	2026-12-30 13:55:58.142569127 -0500
++++ b/fbr/main.cpp	2026-12-30 13:55:58.143879838 -0500
+@@ -220,8 +220,15 @@
+ 	{
+ 		if (!BaseOk(a) || a->IsPlayerRef() || SeranaManaged(a)) return false;
+ 		if (g_npcKw && !a->HasKeyword(g_npcKw)) return false;
+-		if (FBR::followers && IsFollower(a) && !InList(a, FBR::kListBlacklist)) return true;
+-		return FBR::npcs && InList(a, FBR::kListNpcs);
++		return InList(a, FBR::kListNpcs);  // only the women on "My list" (followers or NPCs)
++	}
++
++	std::mutex                     g_surLock;
++	std::unordered_set<RE::FormID> g_surrendered;  // enemies that gave up (this session)
++	bool Surrendered(RE::Actor* a)
++	{
++		std::scoped_lock l(g_surLock);
++		return a && g_surrendered.contains(a->GetFormID());
+ 	}
+ 
+ 	// women fighting the player (not followers, not listed NPCs, not Serana)
+@@ -229,7 +236,7 @@
+ 	{
+ 		if (!FBR::enemies || !BaseOk(a) || a->IsPlayerRef() || SeranaManaged(a) || IsFollower(a)) return false;
+ 		if (g_npcKw && !a->HasKeyword(g_npcKw)) return false;
+-		if (Eligible(a)) return false;
++		if (Eligible(a) || Surrendered(a)) return false;
+ 		auto pc = RE::PlayerCharacter::GetSingleton();
+ 		return pc && a->IsHostileToActor(pc);
+ 	}
+@@ -490,7 +497,7 @@
+ 		if (!FBR::diapersOn || !g_diaper[1] || !BaseOk(a) || a->IsPlayerRef()) return false;
+ 		if (IsSerana(a)) return FBR::seranaOn;
+ 		if (!FBR::diapersOthers) return false;
+-		return (FBR::followers && IsFollower(a) && !InList(a, FBR::kListBlacklist)) || (FBR::npcs && InList(a, FBR::kListNpcs));
++		return InList(a, FBR::kListNpcs);
+ 	}
+ 
+ 	int WornDiaper(RE::Actor* a)
+@@ -711,12 +718,72 @@
+ 		});
+ 	}
+ 
++	// she gives up: stops fighting, kneels trembling (or flees), then loses control from terror
++	void Surrender(RE::Actor* a, const std::string& cause)
++	{
++		{
++			std::scoped_lock l(g_surLock);
++			if (!g_surrendered.insert(a->GetFormID()).second) return;
++		}
++		auto av = a->AsActorValueOwner();
++		av->SetActorValue(RE::ActorValue::kAggression, 0.0f);  // won't attack again
++		av->SetActorValue(RE::ActorValue::kConfidence, 0.0f);  // cowardly: runs if attacked again
++		a->StopCombat();
++		if (FBR::eSurrenderSheathe) a->DrawWeaponMagicHands(false);
++		const bool kneel = FBR::eSurrenderMode == 0;
++		if (kneel) a->NotifyAnimationGraph("BleedOutStart");
++		const std::string name = a->GetDisplayFullName();
++		AddLog(std::format("Enemy {} surrendered ({})", name, cause));
++		SendFBREvent(a, "enemy_surrender");
++		if (FBR::netEnemies) {
++			Narrate(a, std::format(kneel ? "*{} stops fighting, drops to her knees trembling in terror and begs the player for mercy.*" DESC_ONLY :
++			                               "*{} stops fighting and flees in blind terror, begging the player for mercy.*" DESC_ONLY,
++				name, name));
++		}
++		const RE::ActorHandle h = a->GetHandle();
++		const int delay = std::max(0, FBR::eSurrenderDelaySec.load()) * 1000;
++		std::thread([h, delay]() {
++			std::this_thread::sleep_for(std::chrono::milliseconds(delay));
++			SKSE::GetTaskInterface()->AddTask([h]() {
++				auto ap = h.get();
++				auto a = ap.get();
++				if (!BaseOk(a)) return;
++				Result r;
++				r.pee = Roll(FBR::eSurrenderPeePct);
++				r.poop = Roll(FBR::eSurrenderPoopPct);
++				if (!Any(r)) return;
++				r = Apply(a, r, false);
++				if (!Any(r)) return;
++				const std::string name = a->GetDisplayFullName();
++				AddLog(std::format("Enemy {} {} (surrendered in terror)", name, What(r)));
++				SendAccidentEvent(a, (r.poop || r.soil) ? "enemy_soiled" : "enemy_pee", r.pee, r.poop || r.soil);
++				if (FBR::netEnemies) {
++					std::string smell = (r.poop || r.soil) ? " There is a foul smell of feces coming from her." : " There is a visible wet patch and the smell of urine.";
++					Narrate(a, std::format("*{}, who surrendered to the player in terror, just {}.{}*" DESC_ONLY, name, What(r), smell, name));
++				}
++			});
++		}).detach();
++		const int up = FBR::eSurrenderKneelSec;
++		if (kneel && up > 0) {
++			std::thread([h, up]() {
++				std::this_thread::sleep_for(std::chrono::seconds(up));
++				SKSE::GetTaskInterface()->AddTask([h]() {
++					if (auto ap = h.get(); ap && !ap->IsDead()) ap->NotifyAnimationGraph("BleedOutStop");
++				});
++			}).detach();
++		}
++	}
++
+ 	void EnemyAccident(RE::ActorHandle h, FBR::Trigger* t, std::string cause)
+ 	{
+ 		SKSE::GetTaskInterface()->AddTask([h, t, cause]() {
+ 			auto ap = h.get();
+ 			auto a = ap.get();
+ 			if (!EnemyEligible(a)) return;
++			if (FBR::eSurrender && Roll(FBR::eSurrenderPct)) {
++				Surrender(a, cause);
++				return;
++			}
+ 			Result r = RollTrigger(*t);
+ 			if (!Any(r) || !CooldownOk(a, FBR::cooldownSec)) return;
+ 			r = Apply(a, r, false);
+@@ -1729,6 +1796,9 @@
+ 		{ "iDiaperDaysWet", &FBR::diaperDaysWet, 1, 30 }, { "iDiaperDaysMessy", &FBR::diaperDaysMessy, 1, 30 },
+ 		{ "iPlayerFartCdSec", &FBR::playerFartCdSec, 0, 3600 }, { "iPlayerAccidentPct", &FBR::playerAccidentPct, 0, 100 }, { "iPlayerReact", &FBR::playerReact, 0, 2 },
+ 		{ "iELowHealthPct", &FBR::eLowHealthPct, 5, 75 },
++		{ "iESurrenderPct", &FBR::eSurrenderPct, 0, 100 }, { "iESurrenderMode", &FBR::eSurrenderMode, 0, 1 },
++		{ "iESurrenderKneelSec", &FBR::eSurrenderKneelSec, 0, 600 }, { "iESurrenderDelaySec", &FBR::eSurrenderDelaySec, 0, 30 },
++		{ "iESurrenderPoopPct", &FBR::eSurrenderPoopPct, 0, 100 }, { "iESurrenderPeePct", &FBR::eSurrenderPeePct, 0, 100 },
+ 	};
+ 	const BoolS kBools[] = {
+ 		{ "bEnabled", &FBR::enabled }, { "bFollowers", &FBR::followers }, { "bNpcs", &FBR::npcs }, { "bEnemies", &FBR::enemies }, { "bNetEnemies", &FBR::netEnemies }, { "bSoilOverlay", &FBR::soilOverlay },
+@@ -1738,6 +1808,7 @@
+ 		{ "bNetPlayer", &FBR::netPlayer }, { "bNetCause", &FBR::netCause }, { "bNetActions", &FBR::netActions },
+ 		{ "bWitnessFollowers", &FBR::witnessFollowers }, { "bWitnessNpcs", &FBR::witnessNpcs },
+ 		{ "bPlayerAccident", &FBR::playerAccident },
++		{ "bESurrender", &FBR::eSurrender }, { "bESurrenderSheathe", &FBR::eSurrenderSheathe },
+ 	};
+ 	const char* kListKeys[FBR::kListCount] = { "Npc", "Blacklist", "NoStain" };
+ }
+@@ -1763,6 +1834,41 @@
+ 		SaveSettings();
+ 	}
+ 
++	// adds the women currently following the player to "My list"
++	int AddCurrentFollowers()
++	{
++		std::vector<PickEntry> add;
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& hh : lists->highActorHandles) {
++				auto ap = hh.get();
++				auto a = ap.get();
++				if (!a || a->IsDead() || !IsFollower(a) || !IsFemale(a) || IsChildActor(a) || IsSerana(a)) continue;
++				auto base = a->GetActorBase();
++				if (base && base->faceNPC) base = base->faceNPC;
++				auto file = base ? base->GetFile(0) : nullptr;
++				if (!file) continue;
++				const std::uint32_t local = file->IsLight() ? (base->GetFormID() & 0xFFF) : (base->GetFormID() & 0xFFFFFF);
++				add.push_back({ a->GetDisplayFullName(), std::string(file->GetFilename()), local });
++			}
++		}
++		int n = 0;
++		{
++			std::scoped_lock lk(g_listLock);
++			for (auto& e : add) {
++				bool have = false;
++				for (auto& x : g_lists[kListNpcs]) have |= (x.localId == e.localId && x.file == e.file);
++				if (have) continue;
++				g_lists[kListNpcs].push_back({ e.file, e.localId, e.name });
++				++n;
++			}
++		}
++		if (n) {
++			ResolveLists();
++			SaveSettings();
++		}
++		return n;
++	}
++
+ 	void RemoveFromList(int l, std::size_t i)
+ 	{
+ 		{
