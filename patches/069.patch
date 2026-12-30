@@ -1,0 +1,665 @@
+diff -ruN pa4/cc/Menu.cpp pb4/cc/Menu.cpp
+--- a/cc/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/cc/Menu.cpp	2026-12-30 12:21:20.601453126 -0500
+@@ -0,0 +1,90 @@
++// Chie Companion menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	void Check(std::atomic<bool>& a_set, const char* a_label)
++	{
++		bool v = a_set.load();
++		if (ImGui::Checkbox(a_label, &v)) {
++			a_set = v;
++			CC::SaveSettings();
++		}
++	}
++
++	void Slider(const char* a_label, std::atomic<int>& a_set, int a_min, int a_max, const char* a_fmt = "%d")
++	{
++		int v = a_set.load();
++		ImGui::SliderInt(a_label, &v, a_min, a_max, a_fmt);
++		a_set = v;
++		if (ImGui::IsItemDeactivatedAfterEdit()) CC::SaveSettings();
++	}
++
++	void __stdcall RenderMain()
++	{
++		const auto s = CC::GetStatus();
++		if (!s.found) {
++			ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "Chie not found (ChieFollower.esp missing or disabled).");
++			return;
++		}
++		ImGui::Text("Chie: %s%s%s", s.loaded ? "nearby" : "not nearby", s.follower ? ", following you" : "", s.inCombat ? ", fighting" : "");
++		ImGui::SeparatorText("Combat stance");
++		int st = CC::stance.load();
++		if (ImGui::RadioButton("Wait for orders##s0", st == CC::kWait)) CC::SetStance(CC::kWait, true);
++		ImGui::SameLine();
++		if (ImGui::RadioButton("Defensive##s1", st == CC::kDefensive)) CC::SetStance(CC::kDefensive, true);
++		ImGui::SameLine();
++		if (ImGui::RadioButton("Free##s2", st == CC::kFree)) CC::SetStance(CC::kFree, true);
++		ImGui::TextDisabled("Wait for orders: stays out of fights until you tell her to attack.");
++		ImGui::TextDisabled("Defensive: only fights when you or she get hit. Free: fights like any follower.");
++		ImGui::TextDisabled("Through SkyrimNet: \"Chie, attack!\", \"stay back\", \"stay alert\", \"fight freely\".");
++		if (s.ordered) ImGui::TextColored(ImVec4(0.5f, 1, 0.5f, 1), "Attack order active until the fight is over.");
++		Check(CC::selfDefense, "In 'Wait for orders' she still fights back if she gets hit##sd");
++		Slider("Defensive: keeps fighting after a hit for##ds", CC::defendSecs, 5, 120, "%d sec");
++	}
++
++	void __stdcall RenderPersonality()
++	{
++		const auto s = CC::GetStatus();
++		ImGui::SeparatorText("Curiosity");
++		Check(CC::curiosity, "She comments on new places##cu");
++		Slider("Chance##cp", CC::curiosityPct, 0, 100, "%d%%");
++		Slider("At most once every##cc", CC::curiosityCdMin, 1, 30, "%d min");
++		if (!s.lastPlace.empty()) ImGui::TextDisabled("Last place: %s", s.lastPlace.c_str());
++		ImGui::SeparatorText("Trust");
++		Check(CC::trustOn, "Trust##tr");
++		if (CC::trustOn) {
++			ImGui::ProgressBar(s.trust / 100.0f, ImVec2(-1, 0), std::format("{} / 100", s.trust).c_str());
++			Slider("Kindness / gifts##tk", CC::trustKind, 0, 20, "%+d");
++			Slider("Insults / mistreatment##tm", CC::trustMean, -30, 0, "%+d");
++			Slider("You hit her##th", CC::trustHit, -30, 0, "%+d");
++			Slider("Openly affectionate at##ta", CC::trustAffectionate, 0, 100, "%d");
++			if (ImGui::Button("Reset trust")) CC::ResetTrust();
++		}
++		ImGui::SeparatorText("Other");
++		Check(CC::skyrimNet, "SkyrimNet (commands, reactions)##sn");
++		Check(CC::notify, "Notifications##nt");
++	}
++}
++
++namespace CC
++{
++	void RegisterMenu()
++	{
++		if (!GetModuleHandleW(L"SKSEMenuFramework") || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Chie Companion");
++		SKSEMenuFramework::AddSectionItem("Combat", RenderMain);
++		SKSEMenuFramework::AddSectionItem("Personality", RenderPersonality);
++		logger::info("Menu registered");
++	}
++}
+diff -ruN pa4/cc/Settings.h pb4/cc/Settings.h
+--- a/cc/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ b/cc/Settings.h	2026-12-30 12:21:20.601411016 -0500
+@@ -0,0 +1,44 @@
++#pragma once
++// Chie Companion: a light framework for Chie (ChieFollower.esp): combat stance by command,
++// curiosity about new places, and a simple trust value. No esp of its own.
++#include <atomic>
++#include <string>
++
++namespace CC
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/ChieCompanion.ini";
++	inline constexpr auto kEsp = "ChieFollower.esp";
++
++	enum Stance : int { kWait = 0, kDefensive = 1, kFree = 2 };
++	inline std::atomic<int>  stance{ kWait };
++	inline std::atomic<bool> selfDefense{ true };     // in "wait" she still fights back if she herself is hit
++	inline std::atomic<int>  defendSecs{ 30 };        // how long a hit keeps her fighting in defensive mode
++	inline std::atomic<bool> skyrimNet{ true };
++	inline std::atomic<bool> curiosity{ true };
++	inline std::atomic<int>  curiosityPct{ 60 };      // chance she comments on a new place
++	inline std::atomic<int>  curiosityCdMin{ 3 };     // real minutes between comments
++	inline std::atomic<bool> trustOn{ true };
++	inline std::atomic<int>  trustKind{ 3 };          // per kindness (SkyrimNet)
++	inline std::atomic<int>  trustMean{ -5 };         // per insult / mistreatment
++	inline std::atomic<int>  trustHit{ -3 };          // when you hit her
++	inline std::atomic<int>  trustAffectionate{ 60 }; // she becomes openly affectionate at this trust
++	inline std::atomic<bool> notify{ true };
++
++	struct Status
++	{
++		bool        found = false;
++		bool        loaded = false;
++		bool        follower = false;
++		bool        inCombat = false;
++		bool        ordered = false;
++		int         trust = 0;
++		std::string lastPlace;
++	};
++	Status      GetStatus();
++	void        SetStance(int a_stance, bool a_fromMenu);
++	void        ResetTrust();
++	const char* StanceName(int a_stance);
++	void        LoadSettings();
++	void        SaveSettings();
++	void        RegisterMenu();
++}
+diff -ruN pa4/cc/main.cpp pb4/cc/main.cpp
+--- a/cc/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/cc/main.cpp	2026-12-30 12:21:20.601270101 -0500
+@@ -0,0 +1,497 @@
++// Chie Companion: combat stance by command (wait for orders / defensive / free), curiosity
++// about new places and a simple trust value for Chie (ChieFollower.esp). SKSE only.
++#include "Settings.h"
++
++#include <cctype>
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	constexpr std::uint32_t kSaveID = 'CHIE';
++	constexpr std::uint32_t kSaveVersion = 1;
++	constexpr RE::FormID    kChieRef = 0x002;  // ACHR in ChieFollower.esp
++
++	std::recursive_mutex g_lock;
++	RE::Actor*           g_chie = nullptr;
++	bool                 g_skyrimNetFound = false;
++	float                g_trust = 0.0f;           // saved
++	float                g_baseAggression = 1.0f;
++	bool                 g_baseRead = false;
++	bool                 g_ordered = false;        // attack order until the fight ends
++	int                  g_quietTicks = 0;         // ticks with no fight around (ends the order)
++	std::chrono::steady_clock::time_point g_defendUntil{};
++	std::chrono::steady_clock::time_point g_lastCurious{};
++	std::string          g_lastPlace;
++	float                g_appliedAggression = -1.0f;
++
++	RE::Actor* Chie() { return g_chie; }
++	bool       IsChie(RE::Actor* a) { return a && g_chie && a == g_chie; }
++
++	bool Here(RE::Actor* a) { return a && a->Is3DLoaded() && !a->IsDead(); }
++
++	void Notify(const std::string& s)
++	{
++		if (CC::notify) RE::DebugNotification(s.c_str());
++	}
++
++	// ------------------------------------------------------------ SkyrimNet
++	bool NetOn() { return CC::skyrimNet && g_skyrimNetFound; }
++
++	void NetEvent(const std::string& a_text)
++	{
++		auto a = Chie();
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!NetOn() || !a || !vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("chie_companion"), RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, cb);
++	}
++
++	void Narrate(const std::string& a_text)
++	{
++		auto a = Chie();
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!NetOn() || !a || !vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "DirectNarration", args, cb);
++	}
++
++	void RegisterAction(const char* a_name, const char* a_desc, const char* a_prefix)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		const std::string elig = std::string(a_prefix) + "_IsEligible";
++		const std::string exec = std::string(a_prefix) + "_Execute";
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_name), RE::BSFixedString(a_desc),
++			RE::BSFixedString("ChieCompanion"), RE::BSFixedString(elig.c_str()),
++			RE::BSFixedString("ChieCompanion"), RE::BSFixedString(exec.c_str()),
++			RE::BSFixedString(""), RE::BSFixedString("PAPYRUS"), static_cast<std::int32_t>(1), RE::BSFixedString("{}"),
++			RE::BSFixedString(""), RE::BSFixedString(""));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterAction", args, cb);
++	}
++
++	// ------------------------------------------------------------ trust
++	void ChangeTrust(int a_delta, const char* a_why)
++	{
++		if (!CC::trustOn || a_delta == 0) return;
++		float before, after;
++		{
++			std::scoped_lock l(g_lock);
++			before = g_trust;
++			g_trust = std::clamp(g_trust + static_cast<float>(a_delta), 0.0f, 100.0f);
++			after = g_trust;
++		}
++		logger::info("Trust {:+} ({}) -> {:.0f}", a_delta, a_why, after);
++		const float aff = static_cast<float>(CC::trustAffectionate.load());
++		if (before < aff && after >= aff) {
++			NetEvent("Chie now trusts the player completely and has become openly affectionate with them.");
++		}
++	}
++
++	// ------------------------------------------------------------ combat
++	RE::Actor* PickTarget()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (auto t = pc->GetActorRuntimeData().currentCombatTarget.get(); t && !t->IsDead()) return t.get();
++		auto lists = RE::ProcessLists::GetSingleton();
++		RE::Actor* best = nullptr;
++		float      bestD = 4000.0f;
++		for (auto& h : lists->highActorHandles) {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!a || a->IsDead() || !a->Is3DLoaded() || a == g_chie) continue;
++			if (!a->IsHostileToActor(pc)) continue;
++			const float d = a->GetPosition().GetDistance(pc->GetPosition());
++			if (d < bestD) {
++				bestD = d;
++				best = a;
++			}
++		}
++		return best;
++	}
++
++	void StartCombat(RE::Actor* a, RE::Actor* t)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a || !t) return;
++		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(RE::Actor::FORMTYPE, a);
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(t));
++		vm->DispatchMethodCall(h, "Actor", "StartCombat", args, cb);
++	}
++
++	void SetAggression(RE::Actor* a, float v)
++	{
++		if (std::abs(g_appliedAggression - v) < 0.01f) return;
++		a->AsActorValueOwner()->SetActorValue(RE::ActorValue::kAggression, v);
++		g_appliedAggression = v;
++	}
++
++	void Tick()
++	{
++		auto a = Chie();
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!a || !pc || !Here(a)) return;
++		if (!g_baseRead) {
++			g_baseAggression = a->AsActorValueOwner()->GetBaseActorValue(RE::ActorValue::kAggression);
++			g_baseRead = true;
++		}
++		const int  st = CC::stance;
++		const auto now = std::chrono::steady_clock::now();
++
++		// an attack order lasts until neither you nor she have been fighting for a few seconds
++		if (g_ordered) {
++			if (a->IsInCombat() || pc->IsInCombat()) g_quietTicks = 0;
++			else if (++g_quietTicks > 16) {
++				g_ordered = false;
++				logger::info("Attack order over");
++			}
++		}
++
++		if (st == CC::kFree || g_ordered) {
++			SetAggression(a, std::max(g_baseAggression, 1.0f));
++			return;
++		}
++		SetAggression(a, 0.0f);  // never starts a fight by herself
++		if (!a->IsInCombat()) return;
++		const bool defending = now < g_defendUntil;
++		if (st == CC::kDefensive && defending) return;
++		if (st == CC::kWait && defending && CC::selfDefense) return;
++		a->StopCombat();
++	}
++
++	void StartTimer()
++	{
++		std::thread([]() {
++			for (;;) {
++				std::this_thread::sleep_for(250ms);
++				if (auto task = SKSE::GetTaskInterface()) task->AddTask([]() { Tick(); });
++			}
++		}).detach();
++	}
++
++	// ------------------------------------------------------------ events
++	class Sinks :
++		public RE::BSTEventSink<RE::TESHitEvent>,
++		public RE::BSTEventSink<RE::TESActorLocationChangeEvent>
++	{
++	public:
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
++		{
++			auto chie = Chie();
++			if (!e || !chie || !e->target || !e->cause) return RE::BSEventNotifyControl::kContinue;
++			auto pc = RE::PlayerCharacter::GetSingleton();
++			auto target = e->target.get();
++			auto cause = e->cause.get();
++			// you hit her
++			if (target == chie && cause == pc) {
++				ChangeTrust(CC::trustHit, "hit by the player");
++				return RE::BSEventNotifyControl::kContinue;
++			}
++			// someone hostile hit her or you: defensive mode may fight back for a while
++			if ((target == chie || target == pc) && cause != pc && cause != chie) {
++				auto ca = cause->As<RE::Actor>();
++				if (ca && !ca->IsPlayerTeammate()) {
++					if (CC::stance == CC::kDefensive || (CC::stance == CC::kWait && target == chie)) {
++						g_defendUntil = std::chrono::steady_clock::now() + std::chrono::seconds(CC::defendSecs.load());
++					}
++				}
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESActorLocationChangeEvent* e, RE::BSTEventSource<RE::TESActorLocationChangeEvent>*) override
++		{
++			if (!e || !e->newLoc || !e->actor || e->actor.get() != RE::PlayerCharacter::GetSingleton()) return RE::BSEventNotifyControl::kContinue;
++			auto chie = Chie();
++			if (!CC::curiosity || !chie || !Here(chie) || !chie->IsPlayerTeammate() || chie->IsInCombat()) return RE::BSEventNotifyControl::kContinue;
++			const std::string place = e->newLoc->GetName();
++			if (place.empty() || place == g_lastPlace) return RE::BSEventNotifyControl::kContinue;
++			const auto now = std::chrono::steady_clock::now();
++			if (now - g_lastCurious < std::chrono::minutes(CC::curiosityCdMin.load())) return RE::BSEventNotifyControl::kContinue;
++			static std::mt19937 rng{ std::random_device{}() };
++			if (std::uniform_int_distribution<int>(1, 100)(rng) > CC::curiosityPct) return RE::BSEventNotifyControl::kContinue;
++			g_lastCurious = now;
++			g_lastPlace = place;
++			Narrate(std::format("*Chie just arrived at {} with the player and looks around with wide, curious eyes. She reacts out loud in a short, lively line: a question, a joke or excitement about this place.*", place));
++			logger::info("Curious about {}", place);
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++	Sinks g_sinks;
++
++	// ------------------------------------------------------------ papyrus natives (SkyrimNet)
++	bool Ready(RE::Actor* a) { return IsChie(a) && Here(a) && NetOn(); }
++
++	bool Attack_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a) && a->IsPlayerTeammate(); }
++	void Attack_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Attack_IsEligible(nullptr, a)) return;
++		g_ordered = true;
++		g_quietTicks = 0;
++		SetAggression(a, std::max(g_baseAggression, 1.0f));
++		auto t = PickTarget();
++		if (t) StartCombat(a, t);
++		Notify(t ? std::format("Chie attacks {}!", t->GetDisplayFullName()) : std::string("Chie is ready to attack."));
++		logger::info("Attack order ({})", t ? t->GetDisplayFullName() : "no target yet");
++	}
++
++	bool Wait_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a); }
++	void Wait_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!Ready(a)) return;
++		CC::SetStance(CC::kWait, false);
++		SKSE::GetTaskInterface()->AddTask([a]() { if (a->IsInCombat()) a->StopCombat(); });
++	}
++
++	bool Defend_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a); }
++	void Defend_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (Ready(a)) CC::SetStance(CC::kDefensive, false);
++	}
++
++	bool Free_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a); }
++	void Free_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (Ready(a)) CC::SetStance(CC::kFree, false);
++	}
++
++	bool Kind_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a) && CC::trustOn; }
++	void Kind_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (Kind_IsEligible(nullptr, a)) ChangeTrust(CC::trustKind, "kindness");
++	}
++
++	bool Mean_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a) && CC::trustOn; }
++	void Mean_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (Mean_IsEligible(nullptr, a)) ChangeTrust(CC::trustMean, "insult");
++	}
++
++	RE::BSFixedString GetStatusText(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!IsChie(a)) return "";
++		std::string s;
++		switch (CC::stance.load()) {
++		case CC::kWait:
++			s = "Chie's combat orders: she stays out of fights and only attacks when the player tells her to.";
++			break;
++		case CC::kDefensive:
++			s = "Chie's combat orders: she stays alert and only fights if the player or she gets attacked.";
++			break;
++		default:
++			s = "Chie's combat orders: she fights freely, attacking any enemy on her own.";
++			break;
++		}
++		if (g_ordered) s += " Right now she has orders to attack.";
++		if (CC::trustOn) {
++			const int t = static_cast<int>(g_trust);
++			if (t >= CC::trustAffectionate) s += " She trusts the player completely and is openly, physically affectionate with them: cuddly, purring, eager to be close, playful in private.";
++			else if (t >= 30) s += " She likes the player a lot and is warm and touchy with them, testing how close she can get.";
++			else s += " She is friendly with the player but still getting to know them.";
++		}
++		return s;
++	}
++
++	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
++	{
++		vm->RegisterFunction("GetStatusText", "ChieCompanion", GetStatusText);
++		vm->RegisterFunction("Attack_IsEligible", "ChieCompanion", Attack_IsEligible);
++		vm->RegisterFunction("Attack_Execute", "ChieCompanion", Attack_Execute);
++		vm->RegisterFunction("Wait_IsEligible", "ChieCompanion", Wait_IsEligible);
++		vm->RegisterFunction("Wait_Execute", "ChieCompanion", Wait_Execute);
++		vm->RegisterFunction("Defend_IsEligible", "ChieCompanion", Defend_IsEligible);
++		vm->RegisterFunction("Defend_Execute", "ChieCompanion", Defend_Execute);
++		vm->RegisterFunction("Free_IsEligible", "ChieCompanion", Free_IsEligible);
++		vm->RegisterFunction("Free_Execute", "ChieCompanion", Free_Execute);
++		vm->RegisterFunction("Kind_IsEligible", "ChieCompanion", Kind_IsEligible);
++		vm->RegisterFunction("Kind_Execute", "ChieCompanion", Kind_Execute);
++		vm->RegisterFunction("Mean_IsEligible", "ChieCompanion", Mean_IsEligible);
++		vm->RegisterFunction("Mean_Execute", "ChieCompanion", Mean_Execute);
++		return true;
++	}
++
++	void RegisterSkyrimNet()
++	{
++		if (!g_skyrimNetFound) return;
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("chie_status"), RE::BSFixedString("ChieCompanion"), RE::BSFixedString("GetStatusText"));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterDecorator", args, cb);
++		RegisterAction("ChieAttack", "Chie only. Use when the player orders Chie to attack, charge, fight or go after an enemy right now.", "Attack");
++		RegisterAction("ChieStandDown", "Chie only. Use when the player tells Chie to stay back, hold off, stand down, not fight, or wait for orders before fighting.", "Wait");
++		RegisterAction("ChieStayAlert", "Chie only. Use when the player tells Chie to stay alert, be ready, or defend herself or the player only if danger comes.", "Defend");
++		RegisterAction("ChieFightFreely", "Chie only. Use when the player tells Chie to fight freely, do her thing, or attack any enemy on her own from now on.", "Free");
++		RegisterAction("ChieFeelsAppreciated", "Chie only. Use when the player is genuinely kind to Chie: compliments her, thanks her, gives her a gift or food, or shows her affection.", "Kind");
++		RegisterAction("ChieFeelsHurt", "Chie only. Use when the player insults Chie, mocks her, yells at her or mistreats her.", "Mean");
++		logger::info("SkyrimNet actions and decorator registered");
++	}
++
++	// ------------------------------------------------------------ save
++	void OnSave(SKSE::SerializationInterface* s)
++	{
++		if (!s->OpenRecord(kSaveID, kSaveVersion)) return;
++		std::scoped_lock l(g_lock);
++		s->WriteRecordData(g_trust);
++	}
++
++	void OnLoad(SKSE::SerializationInterface* s)
++	{
++		std::uint32_t type, version, length;
++		std::scoped_lock l(g_lock);
++		while (s->GetNextRecordInfo(type, version, length)) {
++			if (type == kSaveID) s->ReadRecordData(g_trust);
++		}
++		g_trust = std::clamp(g_trust, 0.0f, 100.0f);
++	}
++
++	void OnRevert(SKSE::SerializationInterface*)
++	{
++		std::scoped_lock l(g_lock);
++		g_trust = 0.0f;
++		g_ordered = false;
++		g_appliedAggression = -1.0f;
++		g_baseRead = false;
++		g_lastPlace.clear();
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			g_chie = RE::TESDataHandler::GetSingleton()->LookupForm<RE::Actor>(kChieRef, CC::kEsp);
++			g_skyrimNetFound = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++			if (auto src = RE::ScriptEventSourceHolder::GetSingleton()) {
++				src->AddEventSink<RE::TESHitEvent>(&g_sinks);
++				src->AddEventSink<RE::TESActorLocationChangeEvent>(&g_sinks);
++			}
++			CC::RegisterMenu();
++			StartTimer();
++			logger::info("Ready (Chie {}, SkyrimNet {})", g_chie != nullptr, g_skyrimNetFound);
++		}
++		if (m->type == SKSE::MessagingInterface::kPostLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
++			g_appliedAggression = -1.0f;
++			RegisterSkyrimNet();
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "ChieCompanion.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++		return s;
++	}
++
++	struct BoolKey { const char* key; std::atomic<bool>* value; };
++	struct IntKey { const char* key; std::atomic<int>* value; int lo, hi; };
++	const BoolKey kBools[] = { { "bSelfDefense", &CC::selfDefense }, { "bSkyrimNet", &CC::skyrimNet }, { "bCuriosity", &CC::curiosity },
++		{ "bTrust", &CC::trustOn }, { "bNotify", &CC::notify } };
++	const IntKey kInts[] = { { "iStance", &CC::stance, 0, 2 }, { "iDefendSecs", &CC::defendSecs, 5, 120 },
++		{ "iCuriosityPct", &CC::curiosityPct, 0, 100 }, { "iCuriosityMinutes", &CC::curiosityCdMin, 1, 30 },
++		{ "iTrustKind", &CC::trustKind, 0, 20 }, { "iTrustMean", &CC::trustMean, -30, 0 }, { "iTrustHit", &CC::trustHit, -30, 0 },
++		{ "iTrustAffectionate", &CC::trustAffectionate, 0, 100 } };
++}
++
++namespace CC
++{
++	Status GetStatus()
++	{
++		Status s;
++		auto   a = Chie();
++		s.found = a != nullptr;
++		if (a) {
++			s.loaded = a->Is3DLoaded();
++			s.follower = a->IsPlayerTeammate();
++			s.inCombat = a->IsInCombat();
++		}
++		std::scoped_lock l(g_lock);
++		s.ordered = g_ordered;
++		s.trust = static_cast<int>(g_trust);
++		s.lastPlace = g_lastPlace;
++		return s;
++	}
++
++	const char* StanceName(int a_stance)
++	{
++		return a_stance == kWait ? "Wait for orders" : a_stance == kDefensive ? "Defensive" : "Free";
++	}
++
++	void SetStance(int a_stance, bool a_fromMenu)
++	{
++		a_stance = std::clamp(a_stance, 0, 2);
++		const bool changed = stance.exchange(a_stance) != a_stance;
++		g_ordered = false;
++		SaveSettings();
++		if (!changed) return;
++		logger::info("Stance -> {}", StanceName(a_stance));
++		Notify(std::format("Chie: {}", StanceName(a_stance)));
++		if (!a_fromMenu) return;
++		SKSE::GetTaskInterface()->AddTask([a_stance]() {
++			NetEvent(a_stance == kWait ? "The player told Chie to stay out of fights and wait for orders." :
++			         a_stance == kDefensive ? "The player told Chie to stay alert and only fight if attacked." :
++			                                  "The player told Chie to fight freely.");
++		});
++	}
++
++	void ResetTrust()
++	{
++		std::scoped_lock l(g_lock);
++		g_trust = 0.0f;
++	}
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) continue;
++			const auto k = Trim(line.substr(0, eq));
++			int        v = 0;
++			try { v = std::stoi(Trim(line.substr(eq + 1))); } catch (...) { continue; }
++			for (auto& s : kInts) if (k == s.key) *s.value = std::clamp(v, s.lo, s.hi);
++			for (auto& s : kBools) if (k == s.key) *s.value = v != 0;
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) return;
++		f << "[Chie Companion]\n; iStance: 0 wait for orders, 1 defensive, 2 free\n";
++		for (auto& s : kBools) f << s.key << " = " << int(s.value->load()) << "\n";
++		for (auto& s : kInts) f << s.key << " = " << s.value->load() << "\n";
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	CC::LoadSettings();
++	CC::SaveSettings();
++	auto ser = SKSE::GetSerializationInterface();
++	ser->SetUniqueID(kSaveID);
++	ser->SetSaveCallback(OnSave);
++	ser->SetLoadCallback(OnLoad);
++	ser->SetRevertCallback(OnRevert);
++	SKSE::GetPapyrusInterface()->Register(RegisterNatives);
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	logger::info("Chie Companion loaded");
++	return true;
++}
+diff -ruN pa4/xmake.lua pb4/xmake.lua
+--- a/xmake.lua	2026-12-30 12:21:20.596155257 -0500
++++ b/xmake.lua	2026-12-30 12:21:20.596215719 -0500
+@@ -188,3 +188,18 @@
+     add_headerfiles("sc/**.h")
+     add_includedirs("sc", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Chie Companion (combat stance by command, curiosity, trust)
++target("ChieCompanion")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "ChieCompanion",
++        author = "CorpseFarts",
++        description = "Chie: combat stance by command, curiosity and trust"
++    })
++
++    add_files("cc/**.cpp")
++    add_headerfiles("cc/**.h")
++    add_includedirs("cc", "src")
++    set_pcxxheader("src/pch.h")
