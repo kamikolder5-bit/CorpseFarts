@@ -1,6 +1,6 @@
 diff -ruN pa3/sc/Menu.cpp pb3/sc/Menu.cpp
 --- a/sc/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/sc/Menu.cpp	2026-12-30 11:07:58.680471910 -0500
++++ b/sc/Menu.cpp	2026-12-30 11:17:55.905984941 -0500
 @@ -0,0 +1,155 @@
 +// Speed Control menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
 +#ifndef NOMINMAX
@@ -159,7 +159,7 @@ diff -ruN pa3/sc/Menu.cpp pb3/sc/Menu.cpp
 +}
 diff -ruN pa3/sc/Settings.h pb3/sc/Settings.h
 --- a/sc/Settings.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/sc/Settings.h	2026-12-30 11:07:58.680481641 -0500
++++ b/sc/Settings.h	2026-12-30 11:17:55.906024670 -0500
 @@ -0,0 +1,60 @@
 +#pragma once
 +// Speed Control: movement speed for the player, followers, werewolves and horses, plus
@@ -223,7 +223,7 @@ diff -ruN pa3/sc/Settings.h pb3/sc/Settings.h
 +}
 diff -ruN pa3/sc/main.cpp pb3/sc/main.cpp
 --- a/sc/main.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/sc/main.cpp	2026-12-30 11:07:58.680449574 -0500
++++ b/sc/main.cpp	2026-12-30 11:17:55.905914936 -0500
 @@ -0,0 +1,456 @@
 +// Speed Control: changes movement speed (SpeedMult) of the player, followers, werewolves and
 +// horses by movement state, and gives picked followers a closer follow package (PapyrusUtil
@@ -543,7 +543,7 @@ diff -ruN pa3/sc/main.cpp pb3/sc/main.cpp
 +			g_veryClose = dh->LookupForm<RE::TESPackage>(kPkgVeryClose, SC::kEsp);
 +			g_vampLord = dh->LookupForm<RE::TESRace>(0x283A, "Dawnguard.esm");
 +			SC::pkgFound = g_close && g_veryClose;
-+			SC::papyrusUtil = GetModuleHandleW(L"PapyrusUtil") != nullptr;
++			SC::papyrusUtil = REX::W32::GetModuleHandleW(L"PapyrusUtil") != nullptr;
 +			SC::RegisterMenu();
 +			StartTimer();
 +			logger::info("Ready (packages {}, PapyrusUtil {})", SC::pkgFound.load(), SC::papyrusUtil.load());
