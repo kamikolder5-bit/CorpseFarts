@@ -1,0 +1,242 @@
+diff -ruN a/br/main.cpp b/br/main.cpp
+--- a/br/main.cpp	2026-12-31 09:34:26.036340528 -0500
++++ b/br/main.cpp	2026-12-31 09:34:26.037521568 -0500
+@@ -316,9 +316,9 @@
+ 		return it == g_lastNet.end() || now < it->second || now - it->second >= static_cast<float>(BR::netCdHours.load());
+ 	}
+ 
+-	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return NetAllowed(a); }
++	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return NetAllowed(a); }
+ 
+-	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!NetAllowed(a)) return;
+ 		{
+diff -ruN a/cc/main.cpp b/cc/main.cpp
+--- a/cc/main.cpp	2026-12-31 09:34:26.034115445 -0500
++++ b/cc/main.cpp	2026-12-31 09:34:26.035226563 -0500
+@@ -226,8 +226,8 @@
+ 	// ------------------------------------------------------------ papyrus natives (SkyrimNet)
+ 	bool Ready(RE::Actor* a) { return IsChie(a) && Here(a) && NetOn(); }
+ 
+-	bool Attack_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a) && a->IsPlayerTeammate(); }
+-	void Attack_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Attack_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a) && a->IsPlayerTeammate(); }
++	void Attack_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Attack_IsEligible(nullptr, a)) return;
+ 		g_ordered = true;
+@@ -239,34 +239,34 @@
+ 		logger::info("Attack order ({})", t ? t->GetDisplayFullName() : "no target yet");
+ 	}
+ 
+-	bool Wait_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a); }
+-	void Wait_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Wait_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a); }
++	void Wait_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Ready(a)) return;
+ 		CC::SetStance(CC::kWait, false);
+ 		SKSE::GetTaskInterface()->AddTask([a]() { if (a->IsInCombat()) a->StopCombat(); });
+ 	}
+ 
+-	bool Defend_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a); }
+-	void Defend_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Defend_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a); }
++	void Defend_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (Ready(a)) CC::SetStance(CC::kDefensive, false);
+ 	}
+ 
+-	bool Free_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a); }
+-	void Free_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Free_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a); }
++	void Free_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (Ready(a)) CC::SetStance(CC::kFree, false);
+ 	}
+ 
+-	bool Kind_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a) && CC::trustOn; }
+-	void Kind_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Kind_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a) && CC::trustOn; }
++	void Kind_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (Kind_IsEligible(nullptr, a)) ChangeTrust(CC::trustKind, "kindness");
+ 	}
+ 
+-	bool Mean_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return Ready(a) && CC::trustOn; }
+-	void Mean_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Mean_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a) && CC::trustOn; }
++	void Mean_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (Mean_IsEligible(nullptr, a)) ChangeTrust(CC::trustMean, "insult");
+ 	}
+diff -ruN a/lc/main.cpp b/lc/main.cpp
+--- a/lc/main.cpp	2026-12-31 09:34:26.031760996 -0500
++++ b/lc/main.cpp	2026-12-31 09:34:26.032943896 -0500
+@@ -2389,58 +2389,58 @@
+ 		return s;
+ 	}
+ 
+-	bool Compliment_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Compliment_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		return IsLoona(a) && LC::affinityOn && CooldownDone(g_lastCompliment, static_cast<float>(LC::cdComplimentH.load()));
+ 	}
+-	void Compliment_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Compliment_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Compliment_IsEligible(nullptr, a)) return;
+ 		Stamp(g_lastCompliment);
+ 		Change(LC::amtCompliment.load(), "You complimented her");
+ 	}
+-	bool Insult_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Insult_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		return IsLoona(a) && LC::affinityOn && CooldownDone(g_lastInsult, static_cast<float>(LC::cdInsultH.load()));
+ 	}
+-	void Insult_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Insult_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Insult_IsEligible(nullptr, a)) return;
+ 		Stamp(g_lastInsult);
+ 		Change(LC::amtInsult.load(), "You insulted her");
+ 	}
+-	bool MockLooks_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	bool MockLooks_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		return IsLoona(a) && LC::affinityOn && CooldownDone(g_lastMock, static_cast<float>(LC::cdMockLooksH.load()));
+ 	}
+-	void MockLooks_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void MockLooks_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!MockLooks_IsEligible(nullptr, a)) return;
+ 		Stamp(g_lastMock);
+ 		Change(LC::amtMockLooks.load(), "You called her a dog / mocked her looks");
+ 	}
+-	bool Grimoire_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Grimoire_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		return IsLoona(a) && g_gq == 0 && IsFollower(Loona()) && g_affinity >= static_cast<float>(LC::grimoireMinAff.load()) && !TerrorBlocksGrimoire();
+ 	}
+-	void Grimoire_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Grimoire_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Grimoire_IsEligible(nullptr, a)) return;
+ 		SKSE::GetTaskInterface()->AddTask([]() { StartGrimoire(); });
+ 	}
+-	bool Shift_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Shift_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		auto l = Loona();
+ 		auto pc = RE::PlayerCharacter::GetSingleton();
+ 		return IsLoona(a) && LC::formAuto && GrimoireDone() && FormsReady() && !g_swapping && l && !l->IsInCombat() && pc && !pc->IsInCombat() &&
+ 		       CooldownDone(g_lastForm, static_cast<float>(LC::cdFormH.load()));
+ 	}
+-	void Shift_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Shift_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Shift_IsEligible(nullptr, a)) return;
+ 		SKSE::GetTaskInterface()->AddTask([]() { ChangeForm(false, true); });
+ 	}
+-	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::peeMinAffinity.load(), LC::terrorPee.load()); }
++	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return IsLoona(a) && NeedsReady(LC::peeMinAffinity.load(), LC::terrorPee.load()); }
+ 	void DoPee(RE::Actor* a, bool a_fromMenu)
+ 	{
+ 		Stamp(g_lastNeeds);
+@@ -2454,12 +2454,12 @@
+ 			}
+ 		}
+ 	}
+-	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Pee_IsEligible(nullptr, a)) return;
+ 		DoPee(a, false);
+ 	}
+-	bool WetSelf_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && NeedsReady(LC::wetMinAffinity.load(), LC::terrorWet.load()); }
++	bool WetSelf_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return IsLoona(a) && NeedsReady(LC::wetMinAffinity.load(), LC::terrorWet.load()); }
+ 	void DoWet(RE::Actor* a, bool a_fromMenu)
+ 	{
+ 		Stamp(g_lastNeeds);
+@@ -2473,57 +2473,57 @@
+ 			}
+ 		}
+ 	}
+-	void WetSelf_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void WetSelf_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!WetSelf_IsEligible(nullptr, a)) return;
+ 		DoWet(a, false);
+ 	}
+ 
+-	bool Fart_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Fart_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		return IsLoona(a) && FartReady(a) && Allowed(LC::fartOrderMin.load(), LC::terrorFart.load()) &&
+ 		       CooldownDone(g_lastFartOrder, static_cast<float>(LC::cdFartOrderH.load()));
+ 	}
+-	void Fart_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Fart_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Fart_IsEligible(nullptr, a)) return;
+ 		Stamp(g_lastFartOrder);
+ 		LoonaFart(a, true);
+ 	}
+-	bool Clean_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && g_soiled && !a->IsInCombat(); }
+-	void Clean_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Clean_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return IsLoona(a) && g_soiled && !a->IsInCombat(); }
++	void Clean_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Clean_IsEligible(nullptr, a)) return;
+ 		CleanLoona(a, "she went to clean up", true);
+ 	}
+ 
+ 	// ---- terror actions
+-	bool Threat_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Threat_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		return IsLoona(a) && LC::terrorOn && CooldownDone(g_lastThreat, static_cast<float>(LC::cdThreatH.load()));
+ 	}
+-	void Threat_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Threat_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Threat_IsEligible(nullptr, a)) return;
+ 		Stamp(g_lastThreat);
+ 		Change(LC::amtThreat.load(), "You threatened her");
+ 		Scare(LC::terrorThreat.load(), "You threatened her", true);
+ 	}
+-	bool Comfort_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Comfort_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		return IsLoona(a) && LC::terrorOn && TerrorNow() > 0 && CooldownDone(g_lastComfort, static_cast<float>(LC::cdComfortH.load()));
+ 	}
+-	void Comfort_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Comfort_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Comfort_IsEligible(nullptr, a)) return;
+ 		Stamp(g_lastComfort);
+ 		Calm(LC::terrorComfort.load(), "You comforted her");
+ 	}
+-	bool Cry_IsEligible(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Cry_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		return IsLoona(a) && LC::terrorOn && TerrorNow() >= LC::terrorCry.load() && !a->IsInCombat();
+ 	}
+-	void Cry_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	void Cry_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Cry_IsEligible(nullptr, a)) return;
+ 		Flinch(a);
+@@ -2544,8 +2544,8 @@
+ 			fear ? "The player told Loona to soil herself. She was too terrified to refuse and did it, trembling and humiliated." :
+ 			       "The player told Loona to soil herself and she went along with it.");
+ 	}
+-	bool Soil_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return IsLoona(a) && SoilReady(a); }
+-	void Soil_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	bool Soil_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return IsLoona(a) && SoilReady(a); }
++	void Soil_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
+ 	{
+ 		if (!Soil_IsEligible(nullptr, a)) return;
+ 		DoSoil(a, false);
