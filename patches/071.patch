@@ -1,6 +1,6 @@
 diff -ruN a/br/Menu.cpp b/br/Menu.cpp
 --- a/br/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/Menu.cpp	2026-12-31 01:03:07.678661958 -0500
++++ b/br/Menu.cpp	2026-12-31 01:06:32.745959968 -0500
 @@ -0,0 +1,115 @@
 +// Body Reactions menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
 +#ifndef NOMINMAX
@@ -119,7 +119,7 @@ diff -ruN a/br/Menu.cpp b/br/Menu.cpp
 +}
 diff -ruN a/br/Settings.h b/br/Settings.h
 --- a/br/Settings.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/Settings.h	2026-12-31 01:03:07.678677361 -0500
++++ b/br/Settings.h	2026-12-31 01:06:32.745999512 -0500
 @@ -0,0 +1,59 @@
 +#pragma once
 +// Body Reactions: pee / poop visuals (GS animations, Ejection Framework stream, Dynamic Bloodpool
@@ -182,7 +182,7 @@ diff -ruN a/br/Settings.h b/br/Settings.h
 +}
 diff -ruN a/br/main.cpp b/br/main.cpp
 --- a/br/main.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/main.cpp	2026-12-31 01:03:07.678686115 -0500
++++ b/br/main.cpp	2026-12-31 01:06:32.746009762 -0500
 @@ -0,0 +1,496 @@
 +// Body Reactions: pee visuals without PNO. GS animations (OAR, PNO_Animation_Idx), the stream from
 +// Ejection Framework (BodyReactions.json), the yellow puddle from Dynamic Bloodpool, and an action
@@ -286,17 +286,17 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +
 +	// ------------------------------------------------------------ papyrus helpers
 +	template <class... Args>
-+	void Static(const char* a_class, const char* a_fn, Args&&... a_args)
++	void Static(const char* a_class, const char* a_fn, Args... a_args)
 +	{
 +		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
 +		if (!vm) return;
 +		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
-+		auto args = RE::MakeFunctionArguments(std::forward<Args>(a_args)...);
++		auto args = RE::MakeFunctionArguments(std::move(a_args)...);
 +		vm->DispatchStaticCall(a_class, a_fn, args, cb);
 +	}
 +
 +	template <class... Args>
-+	void ActorMethod(RE::Actor* a, const char* a_fn, Args&&... a_args)
++	void ActorMethod(RE::Actor* a, const char* a_fn, Args... a_args)
 +	{
 +		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
 +		if (!vm || !a) return;
@@ -305,7 +305,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +		const auto h = policy->GetHandleForObject(static_cast<RE::VMTypeID>(RE::Actor::FORMTYPE), a);
 +		if (h == policy->EmptyHandle()) return;
 +		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
-+		auto args = RE::MakeFunctionArguments(std::forward<Args>(a_args)...);
++		auto args = RE::MakeFunctionArguments(std::move(a_args)...);
 +		vm->DispatchMethodCall(h, "Actor", a_fn, args, cb);
 +	}
 +
