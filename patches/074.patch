@@ -1,0 +1,468 @@
+diff -ruN a/spellctl/main.cpp b/spellctl/main.cpp
+--- a/spellctl/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/spellctl/main.cpp	2026-12-31 17:43:22.505076510 -0500
+@@ -0,0 +1,444 @@
++// Spell Control: turn off, one by one, the spells, powers and shouts a follower (or any NPC) comes with.
++// Pure SKSE, works with any replacer: it edits the loaded NPC in memory, never a plugin record.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include <map>
++#include <mutex>
++#include <sstream>
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	constexpr const char* kIni = "Data/SKSE/Plugins/SpellControl.ini";
++
++	enum class Kind : std::uint8_t { kSpell, kPower, kAbility, kShout };
++
++	struct Off
++	{
++		RE::FormID form = 0;     // spell or shout
++		bool       base = true;  // came with the NPC record (true) or was added at runtime (false)
++	};
++
++	struct Row
++	{
++		std::string name;
++		RE::FormID  form = 0;
++		Kind        kind = Kind::kSpell;
++		bool        base = true;
++		bool        on = true;
++	};
++
++	struct Target
++	{
++		RE::FormID  npc = 0;  // base actor
++		std::string name;
++	};
++
++	std::recursive_mutex                   g_lock;
++	std::map<RE::FormID, std::vector<Off>> g_off;  // base actor -> disabled entries
++	std::map<std::string, std::string>     g_raw;  // ini lines until the data is loaded
++	bool                                   g_ready = false;
++	std::atomic<bool>                      g_showAbilities{ false };
++
++	// menu snapshot (filled on the game thread)
++	std::vector<Target> g_targets;
++	std::vector<Row>    g_rows;
++	RE::FormID          g_selected = 0;
++
++	// ------------------------------------------------------------ helpers
++	std::string Key(RE::TESForm* f)
++	{
++		auto file = f ? f->GetFile(0) : nullptr;
++		if (!file) return {};
++		const RE::FormID id = f->GetFormID();
++		const RE::FormID local = file->IsLight() ? (id & 0xFFF) : (id & 0xFFFFFF);
++		return std::format("{}|{:X}", file->GetFilename(), local);
++	}
++
++	RE::TESForm* FromKey(const std::string& a_key)
++	{
++		const auto bar = a_key.rfind('|');
++		auto       dh = RE::TESDataHandler::GetSingleton();
++		if (bar == std::string::npos || !dh) return nullptr;
++		try {
++			return dh->LookupForm(static_cast<RE::FormID>(std::stoul(a_key.substr(bar + 1), nullptr, 16)), a_key.substr(0, bar));
++		} catch (...) {
++			return nullptr;
++		}
++	}
++
++	std::string Trim(std::string s)
++	{
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++		return s;
++	}
++
++	Kind KindOf(RE::SpellItem* sp)
++	{
++		switch (sp->GetSpellType()) {
++		case RE::MagicSystem::SpellType::kPower:
++		case RE::MagicSystem::SpellType::kLesserPower:
++		case RE::MagicSystem::SpellType::kVoicePower:
++			return Kind::kPower;
++		case RE::MagicSystem::SpellType::kAbility:
++		case RE::MagicSystem::SpellType::kAddiction:
++		case RE::MagicSystem::SpellType::kDisease:
++			return Kind::kAbility;
++		default:
++			return Kind::kSpell;
++		}
++	}
++
++	template <class... Args>
++	void ActorMethod(RE::Actor* a, const char* a_fn, Args... a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a) return;
++		auto policy = vm->GetObjectHandlePolicy();
++		if (!policy) return;
++		const auto h = policy->GetHandleForObject(static_cast<RE::VMTypeID>(RE::Actor::FORMTYPE), a);
++		if (h == policy->EmptyHandle()) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(std::move(a_args)...);
++		vm->DispatchMethodCall(h, "Actor", a_fn, args, cb);
++	}
++
++	// loaded references of this base actor (followers, nearby NPCs)
++	std::vector<RE::Actor*> LoadedRefs(RE::FormID a_npc)
++	{
++		std::vector<RE::Actor*> out;
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& h : lists->highActorHandles) {
++				auto ap = h.get();
++				auto a = ap.get();
++				auto b = a ? a->GetActorBase() : nullptr;
++				if (b && b->GetFormID() == a_npc) out.push_back(a);
++			}
++		}
++		return out;
++	}
++
++	bool InBase(RE::TESNPC* npc, RE::TESForm* f)
++	{
++		auto list = npc ? npc->actorEffects : nullptr;
++		if (!list || !f) return false;
++		if (auto sp = f->As<RE::SpellItem>()) return list->GetIndex(sp).has_value();
++		if (auto sh = f->As<RE::TESShout>()) return list->GetIndex(sh).has_value();
++		return false;
++	}
++
++	// ------------------------------------------------------------ apply
++	void Disable(RE::TESNPC* npc, const Off& o)
++	{
++		auto f = RE::TESForm::LookupByID(o.form);
++		if (!npc || !f) return;
++		auto sp = f->As<RE::SpellItem>();
++		auto sh = f->As<RE::TESShout>();
++		if (o.base && npc->actorEffects) {
++			if (sp && InBase(npc, sp)) npc->actorEffects->RemoveSpell(sp);
++			if (sh && InBase(npc, sh)) npc->actorEffects->RemoveShout(sh);
++		}
++		for (auto a : LoadedRefs(npc->GetFormID())) {
++			if (sp) {
++				if (a->HasSpell(sp)) a->RemoveSpell(sp);
++				ActorMethod(a, "UnequipSpell", static_cast<RE::SpellItem*>(sp), static_cast<std::int32_t>(0));
++				ActorMethod(a, "UnequipSpell", static_cast<RE::SpellItem*>(sp), static_cast<std::int32_t>(1));
++			}
++			if (sh) ActorMethod(a, "UnequipShout", static_cast<RE::TESShout*>(sh));
++		}
++	}
++
++	void Enable(RE::TESNPC* npc, const Off& o)
++	{
++		auto f = RE::TESForm::LookupByID(o.form);
++		if (!npc || !f) return;
++		auto sp = f->As<RE::SpellItem>();
++		auto sh = f->As<RE::TESShout>();
++		if (o.base) {
++			if (!npc->actorEffects) npc->actorEffects = new RE::TESSpellList::SpellData();
++			if (sp && !InBase(npc, sp)) npc->actorEffects->AddSpell(sp);
++			if (sh && !InBase(npc, sh)) npc->actorEffects->AddShout(sh);
++		} else if (sp) {
++			for (auto a : LoadedRefs(npc->GetFormID()))
++				if (!a->HasSpell(sp)) a->AddSpell(sp);
++		}
++	}
++
++	void ApplyAll()
++	{
++		std::scoped_lock l(g_lock);
++		int              n = 0;
++		for (auto& [id, list] : g_off) {
++			auto npc = RE::TESForm::LookupByID<RE::TESNPC>(id);
++			for (auto& o : list) {
++				Disable(npc, o);
++				++n;
++			}
++		}
++		logger::info("Applied {} disabled spells", n);
++	}
++
++	// ------------------------------------------------------------ ini
++	void Save()
++	{
++		std::scoped_lock l(g_lock);
++		if (!g_ready) return;
++		std::ofstream f(kIni, std::ios::trunc);
++		if (!f) return;
++		f << "[Spell Control]\nbShowAbilities = " << int(g_showAbilities.load()) << "\n\n";
++		f << "; NPC = disabled entries. b| = came with the NPC, a| = added later\n[Disabled]\n";
++		for (auto& [id, list] : g_off) {
++			auto       npc = RE::TESForm::LookupByID<RE::TESNPC>(id);
++			const auto key = Key(npc);
++			if (key.empty() || list.empty()) continue;
++			std::string v;
++			for (auto& o : list) {
++				const auto k = Key(RE::TESForm::LookupByID(o.form));
++				if (k.empty()) continue;
++				if (!v.empty()) v += ",";
++				v += (o.base ? "b|" : "a|") + k;
++			}
++			const char* name = npc->GetName();
++			f << "; " << (name ? name : "") << "\n" << key << " = " << v << "\n";
++		}
++	}
++
++	void Load()
++	{
++		std::ifstream f(kIni);
++		std::string   line;
++		bool          disabled = false;
++		while (std::getline(f, line)) {
++			line = Trim(line);
++			if (line.empty() || line[0] == ';') continue;
++			if (line[0] == '[') {
++				disabled = line == "[Disabled]";
++				continue;
++			}
++			const auto eq = line.find('=');
++			if (eq == std::string::npos) continue;
++			const auto k = Trim(line.substr(0, eq)), v = Trim(line.substr(eq + 1));
++			if (disabled) g_raw[k] = v;
++			else if (k == "bShowAbilities") g_showAbilities = v == "1";
++		}
++	}
++
++	void Resolve()
++	{
++		std::scoped_lock l(g_lock);
++		g_off.clear();
++		for (auto& [k, v] : g_raw) {
++			auto npc = FromKey(k);
++			if (!npc || !npc->Is(RE::FormType::NPC)) continue;
++			std::stringstream ss(v);
++			std::string       item;
++			while (std::getline(ss, item, ',')) {
++				item = Trim(item);
++				if (item.size() < 3) continue;
++				if (auto form = FromKey(item.substr(2))) g_off[npc->GetFormID()].push_back({ form->GetFormID(), item[0] == 'b' });
++			}
++		}
++		g_ready = true;
++	}
++
++	// ------------------------------------------------------------ menu data (game thread)
++	void Refresh()
++	{
++		std::vector<Target> targets;
++		std::vector<Row>    rows;
++		std::scoped_lock    l(g_lock);
++		auto                seen = [&](RE::FormID id) { return std::ranges::any_of(targets, [&](auto& t) { return t.npc == id; }); };
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& h : lists->highActorHandles) {
++				auto ap = h.get();
++				auto a = ap.get();
++				auto b = a ? a->GetActorBase() : nullptr;
++				if (!b || a->IsDead() || !a->IsPlayerTeammate() || seen(b->GetFormID())) continue;
++				targets.push_back({ b->GetFormID(), a->GetDisplayFullName() });
++			}
++		}
++		// the NPC under the crosshair, so any NPC can be configured
++		if (auto pick = RE::CrosshairPickData::GetSingleton()) {
++			auto ref = pick->target.get();
++			auto a = ref ? ref->As<RE::Actor>() : nullptr;
++			auto b = a ? a->GetActorBase() : nullptr;
++			if (b && !a->IsPlayerRef() && !seen(b->GetFormID())) targets.push_back({ b->GetFormID(), std::string(a->GetDisplayFullName()) + " (crosshair)" });
++		}
++		for (auto& [id, list] : g_off) {
++			if (seen(id) || list.empty()) continue;
++			auto npc = RE::TESForm::LookupByID<RE::TESNPC>(id);
++			if (npc) targets.push_back({ id, std::string(npc->GetName()) + " (not here)" });
++		}
++		if (g_selected && !seen(g_selected)) {
++			if (auto npc = RE::TESForm::LookupByID<RE::TESNPC>(g_selected)) targets.push_back({ g_selected, npc->GetName() });
++		}
++
++		auto npc = RE::TESForm::LookupByID<RE::TESNPC>(g_selected);
++		if (npc) {
++			auto offIt = g_off.find(g_selected);
++			auto isOff = [&](RE::FormID f) {
++				return offIt != g_off.end() && std::ranges::any_of(offIt->second, [&](auto& o) { return o.form == f; });
++			};
++			auto add = [&](RE::TESForm* f, bool a_base) {
++				if (!f || std::ranges::any_of(rows, [&](auto& r) { return r.form == f->GetFormID(); })) return;
++				Kind k = Kind::kShout;
++				if (auto sp = f->As<RE::SpellItem>()) k = KindOf(sp);
++				const char* n = f->GetName();
++				rows.push_back({ n && *n ? std::string(n) : std::format("{:08X}", f->GetFormID()), f->GetFormID(), k, a_base, !isOff(f->GetFormID()) });
++			};
++			if (auto list = npc->actorEffects) {
++				for (std::uint32_t i = 0; i < list->numSpells; ++i) add(list->spells[i], true);
++				for (std::uint32_t i = 0; i < list->numShouts; ++i) add(list->shouts[i], true);
++			}
++			for (auto a : LoadedRefs(g_selected)) {
++				for (auto sp : a->GetActorRuntimeData().addedSpells) add(sp, false);
++			}
++			if (offIt != g_off.end())
++				for (auto& o : offIt->second) add(RE::TESForm::LookupByID(o.form), o.base);
++		}
++		std::ranges::sort(rows, [](auto& x, auto& y) { return x.kind != y.kind ? x.kind < y.kind : x.name < y.name; });
++		g_targets = std::move(targets);
++		g_rows = std::move(rows);
++	}
++
++	void QueueRefresh() { SKSE::GetTaskInterface()->AddTask([]() { Refresh(); }); }
++
++	void Toggle(RE::FormID a_npc, RE::FormID a_form, bool a_base, bool a_on)
++	{
++		SKSE::GetTaskInterface()->AddTask([a_npc, a_form, a_base, a_on]() {
++			{
++				std::scoped_lock l(g_lock);
++				auto             npc = RE::TESForm::LookupByID<RE::TESNPC>(a_npc);
++				auto&            list = g_off[a_npc];
++				auto             it = std::ranges::find_if(list, [&](auto& o) { return o.form == a_form; });
++				if (a_on && it != list.end()) {
++					Enable(npc, *it);
++					list.erase(it);
++				} else if (!a_on && it == list.end()) {
++					Off o{ a_form, a_base };
++					list.push_back(o);
++					Disable(npc, o);
++				}
++				if (list.empty()) g_off.erase(a_npc);
++				Save();
++			}
++			Refresh();
++		});
++	}
++
++	// ------------------------------------------------------------ menu (render thread)
++	const char* KindName(Kind k)
++	{
++		switch (k) {
++		case Kind::kSpell: return "Spells";
++		case Kind::kPower: return "Powers";
++		case Kind::kAbility: return "Abilities (passive)";
++		default: return "Shouts";
++		}
++	}
++
++	void __stdcall Render()
++	{
++		std::vector<Target> targets;
++		std::vector<Row>    rows;
++		RE::FormID          selected = 0;
++		{
++			std::scoped_lock l(g_lock);
++			targets = g_targets;
++			rows = g_rows;
++			selected = g_selected;
++		}
++		if (ImGui::Button("Refresh")) QueueRefresh();
++		ImGui::SameLine();
++		ImGui::TextDisabled("Followers, the NPC under your crosshair, and NPCs you already changed.");
++
++		ImGui::SeparatorText("Who");
++		if (targets.empty()) ImGui::TextDisabled("Nobody found. Press Refresh.");
++		for (auto& t : targets) {
++			if (ImGui::Selectable(std::format("{}##t{:X}", t.name, t.npc).c_str(), t.npc == selected)) {
++				{
++					std::scoped_lock l(g_lock);
++					g_selected = t.npc;
++				}
++				QueueRefresh();
++			}
++		}
++		if (!selected) return;
++
++		ImGui::SeparatorText("Spells");
++		bool ab = g_showAbilities.load();
++		if (ImGui::Checkbox("Show passive abilities (careful: race and vampire traits live here)", &ab)) {
++			g_showAbilities = ab;
++			std::scoped_lock l(g_lock);
++			Save();
++		}
++		if (ImGui::Button("Turn all off")) {
++			for (auto& r : rows)
++				if (r.on && (r.kind != Kind::kAbility || ab)) Toggle(selected, r.form, r.base, false);
++		}
++		ImGui::SameLine();
++		if (ImGui::Button("Turn all on")) {
++			for (auto& r : rows)
++				if (!r.on) Toggle(selected, r.form, r.base, true);
++		}
++		if (rows.empty()) ImGui::TextDisabled("No spells (or press Refresh).");
++		Kind last = static_cast<Kind>(255);
++		for (auto& r : rows) {
++			if (r.kind == Kind::kAbility && !ab) continue;
++			if (r.kind != last) {
++				ImGui::TextDisabled("%s", KindName(r.kind));
++				last = r.kind;
++			}
++			bool on = r.on;
++			if (ImGui::Checkbox(std::format("{}{}##s{:X}", r.name, r.base ? "" : "  (added)", r.form).c_str(), &on)) Toggle(selected, r.form, r.base, on);
++		}
++	}
++
++	// ------------------------------------------------------------ plugin
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			Resolve();
++			menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++			if (menuFramework && SKSEMenuFramework::IsInstalled()) {
++				SKSEMenuFramework::SetSection("Spell Control");
++				SKSEMenuFramework::AddSectionItem("Spells", Render);
++				logger::info("Menu registered");
++			} else {
++				logger::warn("SKSE Menu Framework not found");
++			}
++			ApplyAll();
++		}
++		if (m->type == SKSE::MessagingInterface::kPostLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
++			ApplyAll();
++			QueueRefresh();
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "SpellControl.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	Load();
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	logger::info("Spell Control loaded");
++	return true;
++}
+diff -ruN a/xmake.lua b/xmake.lua
+--- a/xmake.lua	2026-12-31 17:43:22.502890695 -0500
++++ b/xmake.lua	2026-12-31 17:43:22.503988250 -0500
+@@ -218,3 +218,16 @@
+     add_headerfiles("br/**.h")
+     add_includedirs("br", "src")
+     set_pcxxheader("src/pch.h")
++
++target("SpellControl")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "SpellControl",
++        author = "CorpseFarts",
++        description = "Spell Control: turn off a follower's spells one by one"
++    })
++
++    add_files("spellctl/**.cpp")
++    add_includedirs("spellctl", "src")
++    set_pcxxheader("src/pch.h")
