@@ -1,6 +1,6 @@
 diff -ruN a/br/Menu.cpp b/br/Menu.cpp
 --- a/br/Menu.cpp	2026-12-31 10:28:12.818392028 -0500
-+++ b/br/Menu.cpp	2026-12-31 10:32:34.696284172 -0500
++++ b/br/Menu.cpp	2026-12-31 11:32:56.045186923 -0500
 @@ -52,6 +52,12 @@
  		ImGui::SameLine();
  		if (ImGui::Button("Accident")) BR::RunTest(BR::Test::kAccident);
@@ -36,7 +36,7 @@ diff -ruN a/br/Menu.cpp b/br/Menu.cpp
  	}
  
  	void __stdcall RenderNet()
-@@ -92,16 +102,73 @@
+@@ -92,16 +102,88 @@
  		Check(BR::netSelf, "She can decide or ask by herself (otherwise only when you tell her)##ns");
  		Slider("Same woman again after##nc", BR::netCdHours, 0, 48, "%d game hours");
  		Check(BR::netNarrate, "Nearby people get to know (SkyrimNet event)##nn");
@@ -79,14 +79,29 @@ diff -ruN a/br/Menu.cpp b/br/Menu.cpp
 +		ImGui::SameLine();
 +		Check(BR::needsFollowers, "My female followers##ndf");
 +		Check(BR::needsAccident, "Accident at 100% (can't hold it any longer)##nda");
++		Check(BR::needsVampires, "Vampires have needs too (Serana...)##ndv");
++		ImGui::TextDisabled("Off: vampires never eat or drink, so they are never tracked.");
 +		ImGui::SeparatorText("Right now");
 +		const auto rows = BR::GetNeeds();
 +		if (rows.empty()) ImGui::TextDisabled("Nobody tracked nearby.");
 +		for (auto& r : rows) {
 +			ImGui::Text("%s", r.name.c_str());
++			if (r.id) {
++				ImGui::SameLine();
++				if (ImGui::Button(std::format("Never track##sk{:X}", r.id).c_str())) BR::SkipNeeds(r.id);
++			}
 +			Bar("Bladder", r.bladder);
 +			ImGui::SameLine();
 +			Bar("Bowels", r.bowel);
++		}
++		const auto skipped = BR::GetSkipped();
++		if (!skipped.empty()) {
++			ImGui::SeparatorText("Never tracked");
++			for (auto& [id, name] : skipped) {
++				ImGui::Text("%s", name.c_str());
++				ImGui::SameLine();
++				if (ImGui::Button(std::format("Track again##us{:X}", id).c_str())) BR::UnskipNeeds(id);
++			}
 +		}
 +		if (ImGui::Button("Empty everyone##ne")) BR::EmptyAll();
 +		ImGui::SeparatorText("Speed");
@@ -111,7 +126,7 @@ diff -ruN a/br/Menu.cpp b/br/Menu.cpp
  			logger::warn("SKSE Menu Framework not installed: no menu");
  			return;
  		}
-@@ -109,6 +176,8 @@
+@@ -109,6 +191,8 @@
  		SKSEMenuFramework::AddSectionItem("General", RenderGeneral);
  		SKSEMenuFramework::AddSectionItem("Animations", RenderAnimations);
  		SKSEMenuFramework::AddSectionItem("Effects", RenderEffects);
@@ -122,7 +137,7 @@ diff -ruN a/br/Menu.cpp b/br/Menu.cpp
  	}
 diff -ruN a/br/Plugin.cpp b/br/Plugin.cpp
 --- a/br/Plugin.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/Plugin.cpp	2026-12-31 10:32:34.696797128 -0500
++++ b/br/Plugin.cpp	2026-12-31 11:32:56.047098262 -0500
 @@ -0,0 +1,71 @@
 +// Body Reactions plugin entry: one DLL for the core (pee / poop / needs / powers), the Fear module
 +// (former Fear Body Reactions) and the Death module (former Death Soiling).
@@ -197,7 +212,7 @@ diff -ruN a/br/Plugin.cpp b/br/Plugin.cpp
 +}
 diff -ruN a/br/Settings.h b/br/Settings.h
 --- a/br/Settings.h	2026-12-31 10:28:12.818461845 -0500
-+++ b/br/Settings.h	2026-12-31 10:32:34.696412121 -0500
++++ b/br/Settings.h	2026-12-31 11:32:56.045211972 -0500
 @@ -3,6 +3,7 @@
  // puddles) used by our accident mods, plus "relieve yourself" through SkyrimNet. Replaces PNO.
  #include <atomic>
@@ -206,7 +221,7 @@ diff -ruN a/br/Settings.h b/br/Settings.h
  
  namespace BR
  {
-@@ -32,12 +33,44 @@
+@@ -32,12 +33,49 @@
  	inline std::atomic<int>  strength{ -1 };     // stream arc 0-3, -1 random
  	inline std::atomic<int>  peeSec{ 8 };        // intentional pee duration
  	inline std::atomic<int>  accidentSec{ 5 };   // accident stream duration
@@ -228,7 +243,8 @@ diff -ruN a/br/Settings.h b/br/Settings.h
 +	inline std::atomic<int>  foodAdd{ 8 };       // bowels
 +	inline std::atomic<int>  warnPct{ 70 };
 +	inline std::atomic<int>  urgentPct{ 90 };
-+	inline std::atomic<bool> needsAccident{ true };  // at 100% she (or you) can't hold it
++	inline std::atomic<bool> needsAccident{ true };
++	inline std::atomic<bool> needsVampires{ false };  // vampires (Serana...) don't eat or drink: off = no needs  // at 100% she (or you) can't hold it
 +	inline std::atomic<int>  netMinPct{ 30 };    // SkyrimNet: needs at least this much to go
  
  	// ---- SkyrimNet
@@ -242,16 +258,20 @@ diff -ruN a/br/Settings.h b/br/Settings.h
 +	struct NeedRow
 +	{
 +		std::string name;
++		RE::FormID  id = 0;  // base actor
 +		float       bladder = 0.0f;
 +		float       bowel = 0.0f;
 +	};
 +	std::vector<NeedRow> GetNeeds();
 +	void                 EmptyAll();
++	void                 SkipNeeds(RE::FormID a_base);   // never track this follower
++	std::vector<std::pair<RE::FormID, std::string>> GetSkipped();
++	void                 UnskipNeeds(RE::FormID a_base);
 +	void                 ApplyPowers();
  
  	struct Status
  	{
-@@ -50,9 +83,24 @@
+@@ -50,9 +88,24 @@
  	};
  	Status GetStatus();
  
@@ -279,7 +299,7 @@ diff -ruN a/br/Settings.h b/br/Settings.h
  	void RegisterMenu();
 diff -ruN a/br/ds/Menu.cpp b/br/ds/Menu.cpp
 --- a/br/ds/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/Menu.cpp	2026-12-31 10:32:34.696593556 -0500
++++ b/br/ds/Menu.cpp	2026-12-31 11:32:56.046203723 -0500
 @@ -0,0 +1,132 @@
 +// Menu en SKSE Menu Framework.
 +// IMPORTANTE: SKSEMenuFramework.h solo se incluye en ESTE archivo.
@@ -415,7 +435,7 @@ diff -ruN a/br/ds/Menu.cpp b/br/ds/Menu.cpp
 +}
 diff -ruN a/br/ds/Menu.h b/br/ds/Menu.h
 --- a/br/ds/Menu.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/Menu.h	2026-12-31 10:32:34.696689734 -0500
++++ b/br/ds/Menu.h	2026-12-31 11:32:56.046968649 -0500
 @@ -0,0 +1,6 @@
 +#pragma once
 +
@@ -425,7 +445,7 @@ diff -ruN a/br/ds/Menu.h b/br/ds/Menu.h
 +}
 diff -ruN a/br/ds/Settings.cpp b/br/ds/Settings.cpp
 --- a/br/ds/Settings.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/Settings.cpp	2026-12-31 10:32:34.696719242 -0500
++++ b/br/ds/Settings.cpp	2026-12-31 11:32:56.047052923 -0500
 @@ -0,0 +1,107 @@
 +#include "Settings.h"
 +
@@ -536,7 +556,7 @@ diff -ruN a/br/ds/Settings.cpp b/br/ds/Settings.cpp
 +}
 diff -ruN a/br/ds/Settings.h b/br/ds/Settings.h
 --- a/br/ds/Settings.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/Settings.h	2026-12-31 10:32:34.696767514 -0500
++++ b/br/ds/Settings.h	2026-12-31 11:32:56.047090009 -0500
 @@ -0,0 +1,28 @@
 +#pragma once
 +
@@ -568,7 +588,7 @@ diff -ruN a/br/ds/Settings.h b/br/ds/Settings.h
 +}
 diff -ruN a/br/ds/main.cpp b/br/ds/main.cpp
 --- a/br/ds/main.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/main.cpp	2026-12-31 10:32:34.696655568 -0500
++++ b/br/ds/main.cpp	2026-12-31 11:32:56.046270245 -0500
 @@ -0,0 +1,500 @@
 +#include "Menu.h"
 +#include "Settings.h"
@@ -1072,7 +1092,7 @@ diff -ruN a/br/ds/main.cpp b/br/ds/main.cpp
 +}
 diff -ruN a/br/fbr/Menu.cpp b/br/fbr/Menu.cpp
 --- a/br/fbr/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/fbr/Menu.cpp	2026-12-31 10:32:34.696510661 -0500
++++ b/br/fbr/Menu.cpp	2026-12-31 11:32:56.045426944 -0500
 @@ -0,0 +1,465 @@
 +// Fear Body Reactions menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
 +#ifndef NOMINMAX
@@ -1541,7 +1561,7 @@ diff -ruN a/br/fbr/Menu.cpp b/br/fbr/Menu.cpp
 +}
 diff -ruN a/br/fbr/Settings.h b/br/fbr/Settings.h
 --- a/br/fbr/Settings.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/fbr/Settings.h	2026-12-31 10:32:34.696547412 -0500
++++ b/br/fbr/Settings.h	2026-12-31 11:32:56.046143671 -0500
 @@ -0,0 +1,193 @@
 +#pragma once
 +
@@ -1738,7 +1758,7 @@ diff -ruN a/br/fbr/Settings.h b/br/fbr/Settings.h
 +}
 diff -ruN a/br/fbr/main.cpp b/br/fbr/main.cpp
 --- a/br/fbr/main.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/fbr/main.cpp	2026-12-31 10:32:34.696433704 -0500
++++ b/br/fbr/main.cpp	2026-12-31 11:32:56.045285607 -0500
 @@ -0,0 +1,2119 @@
 +// Fear Body Reactions (revamp of FearWet + Serana's Secret).
 +// Women only (never men, never children, never a male player). Uses Private Needs - Orgasm (PNO).
@@ -3861,8 +3881,8 @@ diff -ruN a/br/fbr/main.cpp b/br/fbr/main.cpp
 +}
 diff -ruN a/br/main.cpp b/br/main.cpp
 --- a/br/main.cpp	2026-12-31 10:28:12.818514554 -0500
-+++ b/br/main.cpp	2026-12-31 10:32:34.696838385 -0500
-@@ -1,6 +1,6 @@
++++ b/br/main.cpp	2026-12-31 11:32:56.047107094 -0500
+@@ -1,29 +1,70 @@
 -// Body Reactions: pee visuals without PNO. GS animations (OAR, PNO_Animation_Idx), the stream from
 -// Ejection Framework (BodyReactions.json), the yellow puddle from Dynamic Bloodpool, and an action
 -// so women can relieve themselves through SkyrimNet.
@@ -3872,7 +3892,11 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  #include "Settings.h"
  
  #include <cctype>
-@@ -11,19 +11,35 @@
+ #include <functional>
++#include <sstream>
+ #include <unordered_map>
+ 
+ namespace logger = SKSE::log;
  
  namespace
  {
@@ -3907,12 +3931,36 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +		int   warnedW = 0;
 +	};
 +	std::unordered_map<RE::FormID, Need> g_needs;  // saved in the cosave
++	std::vector<RE::FormID>              g_skip;     // base actors never tracked (ini)
++	std::string                          g_skipRaw;  // "plugin|id,..." as read, resolved once data is loaded
++	bool                                 g_dataReady = false;
++
++	void ResolveSkip()
++	{
++		auto dh = RE::TESDataHandler::GetSingleton();
++		if (!dh) return;
++		std::scoped_lock  l(g_lock);
++		g_skip.clear();
++		std::stringstream ss(g_skipRaw);
++		std::string       item;
++		while (std::getline(ss, item, ',')) {
++			const auto bar = item.find('|');
++			if (bar == std::string::npos) continue;
++			RE::FormID local = 0;
++			try {
++				local = static_cast<RE::FormID>(std::stoul(item.substr(bar + 1), nullptr, 16));
++			} catch (...) {
++				continue;
++			}
++			if (auto f = dh->LookupForm(local, item.substr(0, bar))) g_skip.push_back(f->GetFormID());
++		}
++	}
 +	float g_lastTick = -1.0f;
 +
  	float Now()
  	{
  		auto cal = RE::Calendar::GetSingleton();
-@@ -63,32 +79,38 @@
+@@ -63,32 +104,38 @@
  		return race && race->data.flags.any(RE::RACE_DATA::Flag::kChild);
  	}
  
@@ -3958,7 +4006,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  		if (base && base->skin && KeywordLike(base->skin, parts)) return true;
  		if (race && race->skin && KeywordLike(race->skin, parts)) return true;
  		auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.Is(RE::FormType::Armor); });
-@@ -123,7 +145,7 @@
+@@ -123,7 +170,7 @@
  		vm->DispatchMethodCall(h, "Actor", a_fn, args, cb);
  	}
  
@@ -3967,7 +4015,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  	{
  		std::string key = "BRUrinate";
  		if (HasSchlong(a)) key += ",Male";
-@@ -150,9 +172,20 @@
+@@ -150,9 +197,20 @@
  
  	void SetAnimIdx(RE::Actor* a, int a_idx) { a->SetGraphVariableInt("PNO_Animation_Idx", a_idx); }
  
@@ -3979,18 +4027,18 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +		Static("DynamicBloodpoolFramework", "SpawnBloodpoolAtNode", RE::BSFixedString(a_profile), static_cast<RE::TESObjectREFR*>(a),
 +			RE::BSFixedString("NPC Pelvis [Pelv]"), a_rotDeg, -1.0f, -1.0f, -1.0f);
 +	}
-+
+ 
 +	float BehindDeg(RE::Actor* a)
 +	{
 +		const float deg = a->GetAngleZ() * 57.29578f + 180.0f;
 +		return std::fmod(deg + 360.0f, 360.0f);
 +	}
- 
++
 +	// ------------------------------------------------------------ SkyrimNet
  	void NetEvent(RE::Actor* a, const std::string& a_text)
  	{
  		if (!g_skyrimNet || !a) return;
-@@ -164,7 +197,7 @@
+@@ -164,7 +222,7 @@
  	int Claim(RE::Actor* a)
  	{
  		std::scoped_lock l(g_lock);
@@ -3999,7 +4047,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  		if (b.active) return 0;
  		b.active = true;
  		b.token = ++g_tokenSeed;
-@@ -175,14 +208,14 @@
+@@ -175,14 +233,14 @@
  	bool Current(RE::Actor* a, int a_token)
  	{
  		std::scoped_lock l(g_lock);
@@ -4016,7 +4064,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  		if (it == g_busy.end()) return {};
  		it->second.active = false;
  		return std::move(it->second.removed);
-@@ -191,7 +224,7 @@
+@@ -191,7 +249,7 @@
  	bool IsBusy(RE::Actor* a)
  	{
  		std::scoped_lock l(g_lock);
@@ -4025,7 +4073,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  		return it != g_busy.end() && it->second.active;
  	}
  
-@@ -215,21 +248,59 @@
+@@ -215,21 +273,59 @@
  	{
  		auto mgr = RE::ActorEquipManager::GetSingleton();
  		if (!mgr || a->IsDead()) return;
@@ -4091,7 +4139,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  	{
  		auto ap = h.get();
  		auto a = ap.get();
-@@ -240,7 +311,7 @@
+@@ -240,7 +336,7 @@
  			Release(a);
  			return;
  		}
@@ -4100,7 +4148,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  		a->NotifyAnimationGraph("PNO_Idle_Once");
  		Later(2200, [h, a_token]() {
  			auto ap = h.get();
-@@ -248,49 +319,58 @@
+@@ -248,49 +344,58 @@
  			if (!a || !Current(a, a_token)) return;
  			SetAnimIdx(a, 0);
  			a->NotifyAnimationGraph("IdleForceDefaultState");
@@ -4174,7 +4222,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  		return true;
  	}
  
-@@ -298,66 +378,220 @@
+@@ -298,66 +403,231 @@
  	{
  		if (!a) return;
  		const bool had = IsBusy(a);
@@ -4190,11 +4238,25 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 -	// ------------------------------------------------------------ SkyrimNet action
 -	bool NetAllowed(RE::Actor* a)
 +	// ------------------------------------------------------------ needs
++	RE::FormID BaseID(RE::Actor* a)
+ 	{
+-		if (!NetOn() || !Usable(a) || a->IsPlayerRef() || a->IsInCombat() || IsBusy(a)) return false;
+-		if (BR::netWho == 1 && !IsFollower(a)) return false;
++		auto b = a ? a->GetActorBase() : nullptr;
++		return b ? b->GetFormID() : 0;
++	}
++
++	bool IsVampire(RE::Actor* a) { return a && a->HasKeywordString("Vampire"); }
++
 +	bool Tracked(RE::Actor* a)
 +	{
 +		if (!BR::needs || !a || a->IsDead() || IsChildActor(a)) return false;
++		if (!BR::needsVampires && IsVampire(a)) return false;
 +		if (a->IsPlayerRef()) return BR::needsPlayer;
-+		return BR::needsFollowers && IsFollower(a) && IsFemale(a);
++		if (!BR::needsFollowers || !IsFollower(a) || !IsFemale(a)) return false;
+ 		std::scoped_lock l(g_lock);
+-		auto it = g_lastNet.find(a->GetFormID());
++		return std::find(g_skip.begin(), g_skip.end(), BaseID(a)) == g_skip.end();
 +	}
 +
 +	std::vector<RE::Actor*> TrackedActors()
@@ -4230,7 +4292,8 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +	void NeedsTick()
 +	{
 +		if (!BR::needs) return;
-+		const float now = Now();
+ 		const float now = Now();
+-		return it == g_lastNet.end() || now < it->second || now - it->second >= static_cast<float>(BR::netCdHours.load());
 +		if (g_lastTick < 0.0f || now < g_lastTick) {
 +			g_lastTick = now;
 +			return;
@@ -4264,8 +4327,9 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +				NetEvent(a, std::format("{} could not hold it any longer and soiled {}.", a->GetDisplayFullName(), who));
 +			}
 +		}
-+	}
-+
+ 	}
+ 
+-	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return NetAllowed(a); }
 +	bool IsDrink(RE::AlchemyItem* item)
 +	{
 +		std::string n = item->GetName();
@@ -4274,11 +4338,13 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +			if (n.find(w) != std::string::npos) return true;
 +		return false;
 +	}
-+
+ 
+-	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	struct Sinks :
 +		public RE::BSTEventSink<RE::TESEquipEvent>,
 +		public RE::BSTEventSink<RE::TESSpellCastEvent>
-+	{
+ 	{
+-		if (!NetAllowed(a)) return;
 +		static Sinks* Get()
 +		{
 +			static Sinks s;
@@ -4341,26 +4407,19 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +
 +	// ------------------------------------------------------------ SkyrimNet actions
 +	bool NetAllowed(RE::Actor* a, bool a_poop)
- 	{
--		if (!NetOn() || !Usable(a) || a->IsPlayerRef() || a->IsInCombat() || IsBusy(a)) return false;
++	{
 +		if (!g_skyrimNet || BR::netWho <= 0 || !Usable(a) || a->IsPlayerRef() || a->IsInCombat() || IsBusy(a)) return false;
 +		if (a_poop && !BR::netPoop) return false;
- 		if (BR::netWho == 1 && !IsFollower(a)) return false;
++		if (BR::netWho == 1 && !IsFollower(a)) return false;
 +		if (Tracked(a) && Level(a, !a_poop) < static_cast<float>(BR::netMinPct.load())) return false;
- 		std::scoped_lock l(g_lock);
--		auto it = g_lastNet.find(a->GetFormID());
--		const float now = Now();
++		std::scoped_lock l(g_lock);
 +		auto             it = g_lastNet.find(a->GetFormID());
 +		const float      now = Now();
- 		return it == g_lastNet.end() || now < it->second || now - it->second >= static_cast<float>(BR::netCdHours.load());
- 	}
- 
--	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return NetAllowed(a); }
--
--	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
++		return it == g_lastNet.end() || now < it->second || now - it->second >= static_cast<float>(BR::netCdHours.load());
++	}
++
 +	void NetDo(RE::Actor* a, bool a_poop)
- 	{
--		if (!NetAllowed(a)) return;
++	{
 +		if (!NetAllowed(a, a_poop)) return;
  		{
  			std::scoped_lock l(g_lock);
@@ -4430,7 +4489,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  	}
  
  	RE::Actor* TestTarget()
-@@ -370,7 +604,7 @@
+@@ -370,7 +640,7 @@
  		for (auto& h : lists->highActorHandles) {
  			auto ap = h.get();
  			auto a = ap.get();
@@ -4439,7 +4498,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  			const float d = a->GetPosition().GetSquaredDistance(pc->GetPosition());
  			if (d < bestD) {
  				bestD = d;
-@@ -380,38 +614,6 @@
+@@ -380,38 +650,6 @@
  		return best;
  	}
  
@@ -4478,7 +4537,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  	std::string Trim(std::string s)
  	{
  		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
-@@ -419,19 +621,82 @@
+@@ -419,19 +657,112 @@
  		return s;
  	}
  
@@ -4501,7 +4560,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  		{ "bFuta", &BR::futa }, { "bUndress", &BR::undress }, { "bAccidentAnim", &BR::accidentAnim }, { "bSplash", &BR::splash },
 -		{ "bNetSelf", &BR::netSelf }, { "bNetNarrate", &BR::netNarrate } };
 +		{ "bStreak", &BR::streak }, { "bPowers", &BR::powers },
-+		{ "bNeeds", &BR::needs }, { "bNeedsPlayer", &BR::needsPlayer }, { "bNeedsFollowers", &BR::needsFollowers }, { "bNeedsAccident", &BR::needsAccident },
++		{ "bNeeds", &BR::needs }, { "bNeedsPlayer", &BR::needsPlayer }, { "bNeedsFollowers", &BR::needsFollowers }, { "bNeedsAccident", &BR::needsAccident }, { "bNeedsVampires", &BR::needsVampires },
 +		{ "bNetSelf", &BR::netSelf }, { "bNetNarrate", &BR::netNarrate }, { "bNetPoop", &BR::netPoop }, { "bNetPlayer", &BR::netPlayer } };
  	const IntKey kInts[] = { { "iStrength", &BR::strength, -1, 3 }, { "iPeeSec", &BR::peeSec, 3, 30 }, { "iAccidentSec", &BR::accidentSec, 2, 20 },
 +		{ "iPoopSec", &BR::poopSec, 4, 30 }, { "iDeathPeePct", &BR::deathPeePct, 0, 100 },
@@ -4536,7 +4595,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +		for (auto a : TrackedActors()) {
 +			std::scoped_lock l(g_lock);
 +			auto&            n = g_needs[a->GetFormID()];
-+			out.push_back({ a->IsPlayerRef() ? std::string("You") : std::string(a->GetDisplayFullName()), n.bladder, n.bowel });
++			out.push_back({ a->IsPlayerRef() ? std::string("You") : std::string(a->GetDisplayFullName()), a->IsPlayerRef() ? 0 : BaseID(a), n.bladder, n.bowel });
 +		}
 +		return out;
 +	}
@@ -4545,6 +4604,36 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +	{
 +		std::scoped_lock l(g_lock);
 +		g_needs.clear();
++	}
++
++	void SkipNeeds(RE::FormID a_base)
++	{
++		if (!a_base) return;
++		{
++			std::scoped_lock l(g_lock);
++			if (std::find(g_skip.begin(), g_skip.end(), a_base) == g_skip.end()) g_skip.push_back(a_base);
++		}
++		SaveSettings();
++	}
++
++	void UnskipNeeds(RE::FormID a_base)
++	{
++		{
++			std::scoped_lock l(g_lock);
++			std::erase(g_skip, a_base);
++		}
++		SaveSettings();
++	}
++
++	std::vector<std::pair<RE::FormID, std::string>> GetSkipped()
++	{
++		std::vector<std::pair<RE::FormID, std::string>> out;
++		std::scoped_lock l(g_lock);
++		for (auto id : g_skip) {
++			auto npc = RE::TESForm::LookupByID<RE::TESNPC>(id);
++			out.emplace_back(id, npc && npc->GetName() && *npc->GetName() ? std::string(npc->GetName()) : std::format("{:08X}", id));
++		}
++		return out;
 +	}
 +
 +	void ApplyPowers()
@@ -4564,7 +4653,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  	Status GetStatus()
  	{
  		Status s;
-@@ -441,7 +706,8 @@
+@@ -441,7 +772,8 @@
  		s.oar = g_oar;
  		s.skyrimNet = g_skyrimNet;
  		std::scoped_lock l(g_lock);
@@ -4574,7 +4663,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  		return s;
  	}
  
-@@ -453,11 +719,116 @@
+@@ -453,11 +785,118 @@
  				RE::DebugNotification("Body Reactions: no woman nearby");
  				return;
  			}
@@ -4606,6 +4695,8 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 +	void OnMessage(SKSE::MessagingInterface::Message* m)
 +	{
 +		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			ResolveSkip();
++			g_dataReady = true;
 +			g_ejection = REX::W32::GetModuleHandleW(L"EjectionFramework") != nullptr;
 +			g_bloodpool = REX::W32::GetModuleHandleW(L"DynamicBloodpoolFramework") != nullptr;
 +			g_oar = REX::W32::GetModuleHandleW(L"OpenAnimationReplacer") != nullptr;
@@ -4693,9 +4784,17 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  	void LoadSettings()
  	{
  		std::ifstream f(kIniPath);
-@@ -467,9 +838,15 @@
+@@ -466,10 +905,23 @@
+ 			const auto eq = line.find('=');
  			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) continue;
  			const auto k = Trim(line.substr(0, eq));
++			if (k == "sNeedsSkip") {
++				std::string v = line.substr(eq + 1);
++				std::erase_if(v, [](char c) { return std::isspace(static_cast<unsigned char>(c)); });
++				std::scoped_lock l(g_lock);
++				g_skipRaw = v;
++				continue;
++			}
  			int        v = 0;
 -			try { v = std::stoi(Trim(line.substr(eq + 1))); } catch (...) { continue; }
 -			for (auto& s : kInts) if (k == s.key) *s.value = std::clamp(v, s.lo, s.hi);
@@ -4712,8 +4811,28 @@ diff -ruN a/br/main.cpp b/br/main.cpp
  		}
  	}
  
-@@ -482,15 +859,3 @@
+@@ -480,17 +932,23 @@
+ 		f << "[Body Reactions]\n; iNetWho: 0 nobody, 1 followers, 2 any woman. iStrength: -1 random, 0-3\n";
+ 		for (auto& s : kBools) f << s.key << " = " << int(s.value->load()) << "\n";
  		for (auto& s : kInts) f << s.key << " = " << s.value->load() << "\n";
++		std::string skip;
++		{
++			std::scoped_lock l(g_lock);
++			if (!g_dataReady) {
++				skip = g_skipRaw;
++			} else {
++				for (auto id : g_skip) {
++					auto form = RE::TESForm::LookupByID(id);
++					auto file = form ? form->GetFile(0) : nullptr;
++					if (!file) continue;
++					const RE::FormID local = file->IsLight() ? (id & 0xFFF) : (id & 0xFFFFFF);
++					if (!skip.empty()) skip += ",";
++					skip += std::format("{}|{:X}", file->GetFilename(), local);
++				}
++				g_skipRaw = skip;
++			}
++		}
++		f << "; followers whose needs are never tracked (plugin|id)\nsNeedsSkip = " << skip << "\n";
  	}
  }
 -
@@ -4730,7 +4849,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 -}
 diff -ruN a/lc/main.cpp b/lc/main.cpp
 --- a/lc/main.cpp	2026-12-31 10:28:12.818709563 -0500
-+++ b/lc/main.cpp	2026-12-31 10:32:34.697039706 -0500
++++ b/lc/main.cpp	2026-12-31 11:32:56.047359214 -0500
 @@ -162,7 +162,7 @@
  	RE::TESQuest*    g_dialogueFollower = nullptr;  // Loona's own follower quest (LoonaFollowQuest), or vanilla DialogueFollower on an old esp
  	const char*      g_followScript = "DialogueFollowerScript";
@@ -4800,7 +4919,7 @@ diff -ruN a/lc/main.cpp b/lc/main.cpp
  		g_terrorGlobal = dh->LookupForm<RE::TESGlobal>(kTerrorGlobal, kLoonaFile);
 diff -ruN a/xmake.lua b/xmake.lua
 --- a/xmake.lua	2026-12-31 10:28:12.818803586 -0500
-+++ b/xmake.lua	2026-12-31 10:32:34.697204892 -0500
++++ b/xmake.lua	2026-12-31 11:32:56.047514011 -0500
 @@ -211,7 +211,7 @@
      add_rules("commonlibsse-ng.plugin", {
          name = "BodyReactions",
