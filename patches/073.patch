@@ -1,6 +1,6 @@
 diff -ruN a/br/Menu.cpp b/br/Menu.cpp
 --- a/br/Menu.cpp	2026-12-31 10:28:12.818392028 -0500
-+++ b/br/Menu.cpp	2026-12-31 10:28:12.819951537 -0500
++++ b/br/Menu.cpp	2026-12-31 10:32:34.696284172 -0500
 @@ -52,6 +52,12 @@
  		ImGui::SameLine();
  		if (ImGui::Button("Accident")) BR::RunTest(BR::Test::kAccident);
@@ -122,7 +122,7 @@ diff -ruN a/br/Menu.cpp b/br/Menu.cpp
  	}
 diff -ruN a/br/Plugin.cpp b/br/Plugin.cpp
 --- a/br/Plugin.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/Plugin.cpp	2026-12-31 10:28:12.820218517 -0500
++++ b/br/Plugin.cpp	2026-12-31 10:32:34.696797128 -0500
 @@ -0,0 +1,71 @@
 +// Body Reactions plugin entry: one DLL for the core (pee / poop / needs / powers), the Fear module
 +// (former Fear Body Reactions) and the Death module (former Death Soiling).
@@ -197,7 +197,7 @@ diff -ruN a/br/Plugin.cpp b/br/Plugin.cpp
 +}
 diff -ruN a/br/Settings.h b/br/Settings.h
 --- a/br/Settings.h	2026-12-31 10:28:12.818461845 -0500
-+++ b/br/Settings.h	2026-12-31 10:28:12.820029100 -0500
++++ b/br/Settings.h	2026-12-31 10:32:34.696412121 -0500
 @@ -3,6 +3,7 @@
  // puddles) used by our accident mods, plus "relieve yourself" through SkyrimNet. Replaces PNO.
  #include <atomic>
@@ -279,7 +279,7 @@ diff -ruN a/br/Settings.h b/br/Settings.h
  	void RegisterMenu();
 diff -ruN a/br/ds/Menu.cpp b/br/ds/Menu.cpp
 --- a/br/ds/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/Menu.cpp	2026-12-31 10:28:12.820175348 -0500
++++ b/br/ds/Menu.cpp	2026-12-31 10:32:34.696593556 -0500
 @@ -0,0 +1,132 @@
 +// Menu en SKSE Menu Framework.
 +// IMPORTANTE: SKSEMenuFramework.h solo se incluye en ESTE archivo.
@@ -415,7 +415,7 @@ diff -ruN a/br/ds/Menu.cpp b/br/ds/Menu.cpp
 +}
 diff -ruN a/br/ds/Menu.h b/br/ds/Menu.h
 --- a/br/ds/Menu.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/Menu.h	2026-12-31 10:28:12.820198818 -0500
++++ b/br/ds/Menu.h	2026-12-31 10:32:34.696689734 -0500
 @@ -0,0 +1,6 @@
 +#pragma once
 +
@@ -425,7 +425,7 @@ diff -ruN a/br/ds/Menu.h b/br/ds/Menu.h
 +}
 diff -ruN a/br/ds/Settings.cpp b/br/ds/Settings.cpp
 --- a/br/ds/Settings.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/Settings.cpp	2026-12-31 10:28:12.820204866 -0500
++++ b/br/ds/Settings.cpp	2026-12-31 10:32:34.696719242 -0500
 @@ -0,0 +1,107 @@
 +#include "Settings.h"
 +
@@ -536,7 +536,7 @@ diff -ruN a/br/ds/Settings.cpp b/br/ds/Settings.cpp
 +}
 diff -ruN a/br/ds/Settings.h b/br/ds/Settings.h
 --- a/br/ds/Settings.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/Settings.h	2026-12-31 10:28:12.820211533 -0500
++++ b/br/ds/Settings.h	2026-12-31 10:32:34.696767514 -0500
 @@ -0,0 +1,28 @@
 +#pragma once
 +
@@ -568,7 +568,7 @@ diff -ruN a/br/ds/Settings.h b/br/ds/Settings.h
 +}
 diff -ruN a/br/ds/main.cpp b/br/ds/main.cpp
 --- a/br/ds/main.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/ds/main.cpp	2026-12-31 10:28:12.820188198 -0500
++++ b/br/ds/main.cpp	2026-12-31 10:32:34.696655568 -0500
 @@ -0,0 +1,500 @@
 +#include "Menu.h"
 +#include "Settings.h"
@@ -1072,7 +1072,7 @@ diff -ruN a/br/ds/main.cpp b/br/ds/main.cpp
 +}
 diff -ruN a/br/fbr/Menu.cpp b/br/fbr/Menu.cpp
 --- a/br/fbr/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/fbr/Menu.cpp	2026-12-31 10:28:12.820105737 -0500
++++ b/br/fbr/Menu.cpp	2026-12-31 10:32:34.696510661 -0500
 @@ -0,0 +1,465 @@
 +// Fear Body Reactions menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
 +#ifndef NOMINMAX
@@ -1541,7 +1541,7 @@ diff -ruN a/br/fbr/Menu.cpp b/br/fbr/Menu.cpp
 +}
 diff -ruN a/br/fbr/Settings.h b/br/fbr/Settings.h
 --- a/br/fbr/Settings.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/fbr/Settings.h	2026-12-31 10:28:12.820123674 -0500
++++ b/br/fbr/Settings.h	2026-12-31 10:32:34.696547412 -0500
 @@ -0,0 +1,193 @@
 +#pragma once
 +
@@ -1738,7 +1738,7 @@ diff -ruN a/br/fbr/Settings.h b/br/fbr/Settings.h
 +}
 diff -ruN a/br/fbr/main.cpp b/br/fbr/main.cpp
 --- a/br/fbr/main.cpp	1969-12-31 19:00:00.000000000 -0500
-+++ b/br/fbr/main.cpp	2026-12-31 10:28:12.820136087 -0500
++++ b/br/fbr/main.cpp	2026-12-31 10:32:34.696433704 -0500
 @@ -0,0 +1,2119 @@
 +// Fear Body Reactions (revamp of FearWet + Serana's Secret).
 +// Women only (never men, never children, never a male player). Uses Private Needs - Orgasm (PNO).
@@ -3132,54 +3132,54 @@ diff -ruN a/br/fbr/main.cpp b/br/fbr/main.cpp
 +
 +	bool SeranaOk(RE::Actor* a) { return IsSerana(a) && FBR::seranaOn && FBR::netActions; }
 +
-+	bool Compliment_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString) { return SeranaOk(a) && CdDone(g_lastCompliment, 24.0f); }
-+	void Compliment_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	bool Compliment_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return SeranaOk(a) && CdDone(g_lastCompliment, 24.0f); }
++	void Compliment_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	{
 +		if (!Compliment_IsEligible(nullptr, a)) return;
 +		{ std::scoped_lock l(g_lock); g_lastCompliment = Now(); }
 +		ChangeAffinity(1, "compliment");
 +	}
-+	bool Insult_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString) { return SeranaOk(a) && CdDone(g_lastInsult, 12.0f); }
-+	void Insult_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	bool Insult_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return SeranaOk(a) && CdDone(g_lastInsult, 12.0f); }
++	void Insult_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	{
 +		if (!Insult_IsEligible(nullptr, a)) return;
 +		{ std::scoped_lock l(g_lock); g_lastInsult = Now(); }
 +		ChangeAffinity(-2, "insult");
 +	}
-+	bool Mock_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString) { return SeranaOk(a) && CdDone(g_lastMock, 12.0f); }
-+	void Mock_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	bool Mock_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return SeranaOk(a) && CdDone(g_lastMock, 12.0f); }
++	void Mock_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	{
 +		if (!Mock_IsEligible(nullptr, a)) return;
 +		{ std::scoped_lock l(g_lock); g_lastMock = Now(); }
 +		ChangeAffinity(-5, "mocked for her accidents");
 +	}
-+	bool Comfort_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	bool Comfort_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	{
 +		std::scoped_lock l(g_lock);
 +		return SeranaOk(a) && g_comfortable && Now() - g_lastSAccident < 2.0f;
 +	}
-+	void Comfort_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	void Comfort_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	{
 +		if (!Comfort_IsEligible(nullptr, a)) return;
 +		{ std::scoped_lock l(g_lock); g_comfortable = false; }
 +		ChangeAffinity(2, "comforted after an accident");
 +	}
-+	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	{
 +		return SeranaOk(a) && BR::Ready() && a->Is3DLoaded() && !a->IsInCombat() && g_seranaAff >= FBR::sPeeMin.load() && CdDone(g_lastSPee, static_cast<float>(FBR::sPeeCdHours.load()));
 +	}
-+	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	{
 +		if (!Pee_IsEligible(nullptr, a)) return;
 +		{ std::scoped_lock l(g_lock); g_lastSPee = Now(); }
 +		PNOExcrete(a, 1);
 +		AddLog("Serana went to pee because you asked");
 +	}
-+	bool Fart_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	bool Fart_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	{
 +		return SeranaOk(a) && a->Is3DLoaded() && g_seranaAff >= FBR::sFartMin.load() && CdDone(g_lastSFart, static_cast<float>(FBR::sFartCdHours.load()));
 +	}
-+	void Fart_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	void Fart_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
 +	{
 +		if (!Fart_IsEligible(nullptr, a)) return;
 +		{ std::scoped_lock l(g_lock); g_lastSFart = Now(); }
@@ -3861,7 +3861,7 @@ diff -ruN a/br/fbr/main.cpp b/br/fbr/main.cpp
 +}
 diff -ruN a/br/main.cpp b/br/main.cpp
 --- a/br/main.cpp	2026-12-31 10:28:12.818514554 -0500
-+++ b/br/main.cpp	2026-12-31 10:28:12.820226945 -0500
++++ b/br/main.cpp	2026-12-31 10:32:34.696838385 -0500
 @@ -1,6 +1,6 @@
 -// Body Reactions: pee visuals without PNO. GS animations (OAR, PNO_Animation_Idx), the stream from
 -// Ejection Framework (BodyReactions.json), the yellow puddle from Dynamic Bloodpool, and an action
@@ -4730,7 +4730,7 @@ diff -ruN a/br/main.cpp b/br/main.cpp
 -}
 diff -ruN a/lc/main.cpp b/lc/main.cpp
 --- a/lc/main.cpp	2026-12-31 10:28:12.818709563 -0500
-+++ b/lc/main.cpp	2026-12-31 10:28:12.820365271 -0500
++++ b/lc/main.cpp	2026-12-31 10:32:34.697039706 -0500
 @@ -162,7 +162,7 @@
  	RE::TESQuest*    g_dialogueFollower = nullptr;  // Loona's own follower quest (LoonaFollowQuest), or vanilla DialogueFollower on an old esp
  	const char*      g_followScript = "DialogueFollowerScript";
@@ -4800,7 +4800,7 @@ diff -ruN a/lc/main.cpp b/lc/main.cpp
  		g_terrorGlobal = dh->LookupForm<RE::TESGlobal>(kTerrorGlobal, kLoonaFile);
 diff -ruN a/xmake.lua b/xmake.lua
 --- a/xmake.lua	2026-12-31 10:28:12.818803586 -0500
-+++ b/xmake.lua	2026-12-31 10:28:12.820468763 -0500
++++ b/xmake.lua	2026-12-31 10:32:34.697204892 -0500
 @@ -211,7 +211,7 @@
      add_rules("commonlibsse-ng.plugin", {
          name = "BodyReactions",
