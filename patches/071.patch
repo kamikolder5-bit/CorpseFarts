@@ -1,0 +1,704 @@
+diff -ruN a/br/Menu.cpp b/br/Menu.cpp
+--- a/br/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/br/Menu.cpp	2026-12-31 01:03:07.678661958 -0500
+@@ -0,0 +1,115 @@
++// Body Reactions menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	void Check(std::atomic<bool>& a_set, const char* a_label)
++	{
++		bool v = a_set.load();
++		if (ImGui::Checkbox(a_label, &v)) {
++			a_set = v;
++			BR::SaveSettings();
++		}
++	}
++
++	void Slider(const char* a_label, std::atomic<int>& a_set, int a_min, int a_max, const char* a_fmt = "%d")
++	{
++		int v = a_set.load();
++		ImGui::SliderInt(a_label, &v, a_min, a_max, a_fmt);
++		a_set = v;
++		if (ImGui::IsItemDeactivatedAfterEdit()) BR::SaveSettings();
++	}
++
++	void Found(const char* a_name, bool a_ok, const char* a_why)
++	{
++		if (a_ok) ImGui::Text("%s: found", a_name);
++		else ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "%s: NOT FOUND (%s)", a_name, a_why);
++	}
++
++	void __stdcall RenderGeneral()
++	{
++		const auto s = BR::GetStatus();
++		ImGui::SeparatorText("Status");
++		Found("BodyReactions.esp", s.esp, "no stream or puddle");
++		Found("Ejection Framework", s.ejection, "no stream");
++		Found("Dynamic Bloodpool Framework", s.bloodpool, "no puddle");
++		Found("Open Animation Replacer", s.oar, "no animations");
++		Found("SkyrimNet", s.skyrimNet, "no talking");
++		ImGui::Text("Women busy right now: %d", s.busy);
++		ImGui::TextDisabled("Animations need Pandora to be run once after installing.");
++		ImGui::SeparatorText("General");
++		Check(BR::enabled, "Enable Body Reactions##en");
++		Check(BR::notify, "Notifications##nt");
++		ImGui::SeparatorText("Test (nearest woman)");
++		if (ImGui::Button("Pee")) BR::RunTest(BR::Test::kPee);
++		ImGui::SameLine();
++		if (ImGui::Button("Accident")) BR::RunTest(BR::Test::kAccident);
++		ImGui::SameLine();
++		if (ImGui::Button("Stop / unstick")) BR::RunTest(BR::Test::kStop);
++		ImGui::TextDisabled("Close the menu to see it.");
++	}
++
++	void __stdcall RenderAnimations()
++	{
++		ImGui::SeparatorText("Peeing on purpose (random among the enabled ones)");
++		for (int i = 0; i < 3; ++i) Check(BR::stand[i], std::format("{}##st{}", BR::kStandName[i], i).c_str());
++		Check(BR::undress, "Take off body armor / underwear first (put back after)##ud");
++		ImGui::SeparatorText("Pooping on purpose (coming in the next part)");
++		for (int i = 0; i < 3; ++i) Check(BR::squat[i], std::format("{}##sq{}", BR::kSquatName[i], i).c_str());
++		ImGui::SeparatorText("Accidents");
++		Check(BR::accidentAnim, "Standing accident animation (GS31 / GS395 / GS538 / GS54)##aa");
++		ImGui::TextDisabled("Only plays out of combat and with the weapon away; the stream always comes out.");
++		ImGui::SeparatorText("Futa");
++		Check(BR::futa, "A woman with a TNG / SOS penis pees like a man##fu");
++	}
++
++	void __stdcall RenderEffects()
++	{
++		ImGui::SeparatorText("Stream");
++		Check(BR::splash, "Splash where it lands##sp");
++		Slider("Stream arc##sl", BR::strength, -1, 3, BR::strength.load() < 0 ? "random" : "%d");
++		Slider("Peeing on purpose lasts##ps", BR::peeSec, 3, 30, "%d s");
++		Slider("Accident lasts##as", BR::accidentSec, 2, 20, "%d s");
++		ImGui::TextDisabled("The yellow puddle on the floor comes from Dynamic Bloodpool and fades out by itself.");
++	}
++
++	void __stdcall RenderNet()
++	{
++		ImGui::SeparatorText("Relieving herself through SkyrimNet");
++		const char* who[] = { "Nobody", "My followers", "Any woman" };
++		int w = BR::netWho.load();
++		if (ImGui::Combo("Who can do it##nw", &w, who, 3)) {
++			BR::netWho = w;
++			BR::SaveSettings();
++		}
++		Check(BR::netSelf, "She can decide or ask by herself (otherwise only when you tell her)##ns");
++		Slider("Same woman again after##nc", BR::netCdHours, 0, 48, "%d game hours");
++		Check(BR::netNarrate, "Nearby people get to know (SkyrimNet event)##nn");
++		ImGui::TextDisabled("Say things like \"go ahead, you can pee here\" or \"do you need to go?\".");
++		ImGui::TextDisabled("The 'she can decide' option is applied on the next save load.");
++	}
++}
++
++namespace BR
++{
++	void RegisterMenu()
++	{
++		if (!GetModuleHandleW(L"SKSEMenuFramework") || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Body Reactions");
++		SKSEMenuFramework::AddSectionItem("General", RenderGeneral);
++		SKSEMenuFramework::AddSectionItem("Animations", RenderAnimations);
++		SKSEMenuFramework::AddSectionItem("Effects", RenderEffects);
++		SKSEMenuFramework::AddSectionItem("SkyrimNet", RenderNet);
++		logger::info("Menu registered");
++	}
++}
+diff -ruN a/br/Settings.h b/br/Settings.h
+--- a/br/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ b/br/Settings.h	2026-12-31 01:03:07.678677361 -0500
+@@ -0,0 +1,59 @@
++#pragma once
++// Body Reactions: pee / poop visuals (GS animations, Ejection Framework stream, Dynamic Bloodpool
++// puddles) used by our accident mods, plus "relieve yourself" through SkyrimNet. Replaces PNO.
++#include <atomic>
++#include <string>
++
++namespace BR
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/BodyReactions.ini";
++	inline constexpr auto kEsp = "BodyReactions.esp";
++
++	// intentional pee animations (PNO_Animation_Idx values)
++	inline constexpr int kStandIdx[3] = { 1003, 1004, 1005 };
++	inline constexpr const char* kStandName[3] = { "GS099 standing", "GS247 standing", "GS538 standing" };
++	inline constexpr int kSquatIdx[3] = { 4004, 4005, 4006 };
++	inline constexpr const char* kSquatName[3] = { "GS148 squatting", "GS362 squatting", "GS458 squatting" };
++	inline constexpr int kAccidentIdx = 100;  // OAR "BR Accident" (standing accident idles)
++
++	// ---- General
++	inline std::atomic<bool> enabled{ true };
++	inline std::atomic<bool> notify{ false };
++
++	// ---- Animations
++	inline std::atomic<bool> stand[3]{ true, true, true };
++	inline std::atomic<bool> squat[3]{ true, true, true };
++	inline std::atomic<bool> futa{ true };       // TNG / SOS penis -> male stream and end animation
++	inline std::atomic<bool> undress{ true };    // intentional: take off body / underwear first
++	inline std::atomic<bool> accidentAnim{ true };
++
++	// ---- Effects
++	inline std::atomic<bool> splash{ true };     // splash where the stream lands
++	inline std::atomic<int>  strength{ -1 };     // stream arc 0-3, -1 random
++	inline std::atomic<int>  peeSec{ 8 };        // intentional pee duration
++	inline std::atomic<int>  accidentSec{ 5 };   // accident stream duration
++
++	// ---- SkyrimNet
++	inline std::atomic<int>  netWho{ 1 };        // 0 nobody, 1 followers, 2 any woman
++	inline std::atomic<bool> netSelf{ true };    // she may decide / ask by herself
++	inline std::atomic<int>  netCdHours{ 3 };    // game hours between two times (same woman)
++	inline std::atomic<bool> netNarrate{ true };
++
++	struct Status
++	{
++		bool ejection = false;
++		bool bloodpool = false;
++		bool esp = false;
++		bool oar = false;
++		bool skyrimNet = false;
++		int  busy = 0;
++	};
++	Status GetStatus();
++
++	enum class Test { kPee, kAccident, kStop };
++	void RunTest(Test a_what);  // nearest woman (crosshair target first)
++
++	void LoadSettings();
++	void SaveSettings();
++	void RegisterMenu();
++}
+diff -ruN a/br/main.cpp b/br/main.cpp
+--- a/br/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/br/main.cpp	2026-12-31 01:03:07.678686115 -0500
+@@ -0,0 +1,496 @@
++// Body Reactions: pee visuals without PNO. GS animations (OAR, PNO_Animation_Idx), the stream from
++// Ejection Framework (BodyReactions.json), the yellow puddle from Dynamic Bloodpool, and an action
++// so women can relieve themselves through SkyrimNet.
++#include "Settings.h"
++
++#include <cctype>
++#include <functional>
++#include <unordered_map>
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	std::recursive_mutex g_lock;
++	bool g_ejection = false, g_bloodpool = false, g_esp = false, g_oar = false, g_skyrimNet = false;
++
++	struct Busy
++	{
++		int   token = 0;
++		bool  active = false;
++		std::vector<RE::TESObjectARMO*> removed;
++	};
++	std::unordered_map<RE::FormID, Busy> g_busy;
++	std::unordered_map<RE::FormID, float> g_lastNet;  // game hours, per woman (not saved: cooldown only)
++	int g_tokenSeed = 0;
++
++	float Now()
++	{
++		auto cal = RE::Calendar::GetSingleton();
++		return cal ? cal->GetHoursPassed() : 0.0f;
++	}
++
++	int RandomInt(int a, int b)
++	{
++		static std::mt19937 rng{ std::random_device{}() };
++		return std::uniform_int_distribution<int>(a, b)(rng);
++	}
++
++	void Later(int a_ms, std::function<void()> a_fn)
++	{
++		std::thread([a_ms, a_fn]() {
++			std::this_thread::sleep_for(std::chrono::milliseconds(a_ms));
++			SKSE::GetTaskInterface()->AddTask(a_fn);
++		}).detach();
++	}
++
++	void Notify(const std::string& s)
++	{
++		if (BR::notify) RE::DebugNotification(s.c_str());
++	}
++
++	// ------------------------------------------------------------ actors
++	bool IsFemale(RE::Actor* a)
++	{
++		auto base = a ? a->GetActorBase() : nullptr;
++		return base && base->GetSex() == RE::SEX::kFemale;
++	}
++
++	bool IsChildActor(RE::Actor* a)
++	{
++		if (!a || a->IsChild()) return true;
++		auto race = a->GetRace();
++		return race && race->data.flags.any(RE::RACE_DATA::Flag::kChild);
++	}
++
++	bool Usable(RE::Actor* a) { return a && !a->IsDead() && a->Is3DLoaded() && IsFemale(a) && !IsChildActor(a); }
++
++	bool IsFollower(RE::Actor* a) { return a && a->IsPlayerTeammate(); }
++
++	bool KeywordLike(RE::BGSKeywordForm* kf, std::initializer_list<const char*> parts)
++	{
++		if (!kf) return false;
++		for (std::uint32_t i = 0; i < kf->numKeywords; ++i) {
++			auto kw = kf->keywords[i];
++			const char* id = kw ? kw->GetFormEditorID() : nullptr;
++			if (!id || !*id) continue;
++			std::string s(id);
++			for (auto p : parts) if (s.find(p) != std::string::npos) return true;
++		}
++		return false;
++	}
++
++	// TNG / SOS penis on a woman (futa) -> male stream position and end animation
++	bool HasSchlong(RE::Actor* a)
++	{
++		if (!a) return false;
++		if (!IsFemale(a)) return true;
++		if (!BR::futa) return false;
++		const auto parts = { "TNG_SkinWithPenis", "SOS_Genitals", "SOS_SchlongifiedFemale" };
++		auto base = a->GetActorBase();
++		auto race = a->GetRace();
++		if (base && base->skin && KeywordLike(base->skin, parts)) return true;
++		if (race && race->skin && KeywordLike(race->skin, parts)) return true;
++		auto inv = a->GetInventory([](RE::TESBoundObject& o) { return o.Is(RE::FormType::Armor); });
++		for (auto& [obj, data] : inv) {
++			if (data.second && data.second->IsWorn() && KeywordLike(obj->As<RE::TESObjectARMO>(), parts)) return true;
++		}
++		return false;
++	}
++
++	// ------------------------------------------------------------ papyrus helpers
++	template <class... Args>
++	void Static(const char* a_class, const char* a_fn, Args&&... a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(std::forward<Args>(a_args)...);
++		vm->DispatchStaticCall(a_class, a_fn, args, cb);
++	}
++
++	template <class... Args>
++	void ActorMethod(RE::Actor* a, const char* a_fn, Args&&... a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a) return;
++		auto policy = vm->GetObjectHandlePolicy();
++		if (!policy) return;
++		const auto h = policy->GetHandleForObject(static_cast<RE::VMTypeID>(RE::Actor::FORMTYPE), a);
++		if (h == policy->EmptyHandle()) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(std::forward<Args>(a_args)...);
++		vm->DispatchMethodCall(h, "Actor", a_fn, args, cb);
++	}
++
++	std::string EjectKey(RE::Actor* a)
++	{
++		std::string key = "BRUrinate";
++		if (HasSchlong(a)) key += ",Male";
++		else {
++			key += ",Female";
++			if (BR::splash) key += ",Splash";
++		}
++		int lv = BR::strength.load();
++		if (lv < 0 || lv > 3) lv = RandomInt(0, 3);
++		return key + ",lv" + std::to_string(lv);
++	}
++
++	void StartStream(RE::Actor* a, float a_sec, const std::string& a_key)
++	{
++		if (!g_ejection) return;
++		Static("EjectApi", "StartEject", RE::BSFixedString(a_key.c_str()), static_cast<RE::Actor*>(a), a_sec);
++	}
++
++	void StopStream(RE::Actor* a, const std::string& a_key)
++	{
++		if (!g_ejection) return;
++		Static("EjectApi", "StopEject", RE::BSFixedString(a_key.c_str()), static_cast<RE::Actor*>(a));
++	}
++
++	void SetAnimIdx(RE::Actor* a, int a_idx) { a->SetGraphVariableInt("PNO_Animation_Idx", a_idx); }
++
++	// ------------------------------------------------------------ SkyrimNet
++	bool NetOn() { return g_skyrimNet && BR::netWho > 0; }
++
++	void NetEvent(RE::Actor* a, const std::string& a_text)
++	{
++		if (!g_skyrimNet || !a) return;
++		Static("SkyrimNetApi", "RegisterEvent", RE::BSFixedString("body_reactions"), RE::BSFixedString(a_text.c_str()),
++			static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++	}
++
++	// ------------------------------------------------------------ busy
++	int Claim(RE::Actor* a)
++	{
++		std::scoped_lock l(g_lock);
++		auto& b = g_busy[a->GetFormID()];
++		if (b.active) return 0;
++		b.active = true;
++		b.token = ++g_tokenSeed;
++		b.removed.clear();
++		return b.token;
++	}
++
++	bool Current(RE::Actor* a, int a_token)
++	{
++		std::scoped_lock l(g_lock);
++		auto it = g_busy.find(a->GetFormID());
++		return it != g_busy.end() && it->second.active && it->second.token == a_token;
++	}
++
++	std::vector<RE::TESObjectARMO*> Release(RE::Actor* a)
++	{
++		std::scoped_lock l(g_lock);
++		auto it = g_busy.find(a->GetFormID());
++		if (it == g_busy.end()) return {};
++		it->second.active = false;
++		return std::move(it->second.removed);
++	}
++
++	bool IsBusy(RE::Actor* a)
++	{
++		std::scoped_lock l(g_lock);
++		auto it = g_busy.find(a->GetFormID());
++		return it != g_busy.end() && it->second.active;
++	}
++
++	void Undress(RE::Actor* a)
++	{
++		auto mgr = RE::ActorEquipManager::GetSingleton();
++		if (!mgr) return;
++		std::vector<RE::TESObjectARMO*> removed;
++		for (auto slot : { RE::BGSBipedObjectForm::BipedObjectSlot::kBody, RE::BGSBipedObjectForm::BipedObjectSlot::kModPelvisPrimary }) {
++			if (auto arm = a->GetWornArmor(slot)) {
++				if (std::find(removed.begin(), removed.end(), arm) != removed.end()) continue;
++				mgr->UnequipObject(a, arm);
++				removed.push_back(arm);
++			}
++		}
++		std::scoped_lock l(g_lock);
++		g_busy[a->GetFormID()].removed = std::move(removed);
++	}
++
++	void Redress(RE::Actor* a, const std::vector<RE::TESObjectARMO*>& a_items)
++	{
++		auto mgr = RE::ActorEquipManager::GetSingleton();
++		if (!mgr || a->IsDead()) return;
++		for (auto arm : a_items) {
++			if (arm) mgr->EquipObject(a, arm);
++		}
++	}
++
++	// ------------------------------------------------------------ pee
++	int PickStand()
++	{
++		std::vector<int> on;
++		for (int i = 0; i < 3; ++i) if (BR::stand[i]) on.push_back(BR::kStandIdx[i]);
++		if (on.empty()) return BR::kStandIdx[0];
++		return on[RandomInt(0, static_cast<int>(on.size()) - 1)];
++	}
++
++	void Finish(RE::ActorHandle h, int a_token, std::string a_key, bool a_schlong, bool a_intentional)
++	{
++		auto ap = h.get();
++		auto a = ap.get();
++		if (!a || !Current(a, a_token)) return;
++		StopStream(a, a_key);
++		if (!a_intentional) {
++			SetAnimIdx(a, 0);
++			Release(a);
++			return;
++		}
++		SetAnimIdx(a, a_schlong ? 1998 : 1999);
++		a->NotifyAnimationGraph("PNO_Idle_Once");
++		Later(2200, [h, a_token]() {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!a || !Current(a, a_token)) return;
++			SetAnimIdx(a, 0);
++			a->NotifyAnimationGraph("IdleForceDefaultState");
++			if (!a->IsPlayerRef()) ActorMethod(a, "SetDontMove", false);
++			Redress(a, Release(a));
++		});
++	}
++
++	// intentional: animation + undress. Accident: standing accident idle, clothes stay on.
++	bool StartPee(RE::Actor* a, bool a_intentional, const char* a_why)
++	{
++		if (!BR::enabled || !Usable(a)) return false;
++		const int token = Claim(a);
++		if (!token) return false;
++		const auto h = a->GetHandle();
++		const bool schlong = HasSchlong(a);
++		const std::string key = EjectKey(a);
++		const float sec = static_cast<float>(a_intentional ? BR::peeSec.load() : BR::accidentSec.load());
++		const std::string name = a->GetDisplayFullName();
++		logger::info("{}: {} ({}, key {})", name, a_intentional ? "pee" : "accident", a_why, key);
++
++		if (!a_intentional) {
++			if (BR::accidentAnim && !a->IsInCombat()) SetAnimIdx(a, BR::kAccidentIdx);
++			StartStream(a, sec, key);
++			Later(static_cast<int>(sec * 1000) + 300, [h, token, key, schlong]() { Finish(h, token, key, schlong, false); });
++			return true;
++		}
++
++		if (a->AsActorState()->IsWeaponDrawn()) a->DrawWeaponMagicHands(false);
++		if (!a->IsPlayerRef()) ActorMethod(a, "SetDontMove", true);
++		if (BR::undress) Undress(a);
++		Later(BR::undress ? 700 : 100, [h, token, key, sec, schlong]() {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!a || !Current(a, token)) return;
++			SetAnimIdx(a, PickStand());
++			a->NotifyAnimationGraph("PNO_Idle_Loop");
++			Later(schlong ? 1500 : 2000, [h, token, key, sec, schlong]() {
++				auto ap = h.get();
++				auto a = ap.get();
++				if (!a || !Current(a, token)) return;
++				StartStream(a, sec, key);
++				Later(static_cast<int>(sec * 1000) + 400, [h, token, key, schlong]() { Finish(h, token, key, schlong, true); });
++			});
++		});
++		Notify(std::format("{} relieves herself", name));
++		return true;
++	}
++
++	void StopAll(RE::Actor* a)
++	{
++		if (!a) return;
++		const bool had = IsBusy(a);
++		StopStream(a, "BRUrinate");
++		SetAnimIdx(a, 0);
++		a->NotifyAnimationGraph("IdleForceDefaultState");
++		if (!a->IsPlayerRef()) ActorMethod(a, "SetDontMove", false);
++		if (had) Redress(a, Release(a));
++	}
++
++	// ------------------------------------------------------------ SkyrimNet action
++	bool NetAllowed(RE::Actor* a)
++	{
++		if (!NetOn() || !Usable(a) || a->IsPlayerRef() || a->IsInCombat() || IsBusy(a)) return false;
++		if (BR::netWho == 1 && !IsFollower(a)) return false;
++		std::scoped_lock l(g_lock);
++		auto it = g_lastNet.find(a->GetFormID());
++		const float now = Now();
++		return it == g_lastNet.end() || now < it->second || now - it->second >= static_cast<float>(BR::netCdHours.load());
++	}
++
++	bool Pee_IsEligible(RE::StaticFunctionTag*, RE::Actor* a) { return NetAllowed(a); }
++
++	void Pee_Execute(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!NetAllowed(a)) return;
++		{
++			std::scoped_lock l(g_lock);
++			g_lastNet[a->GetFormID()] = Now();
++		}
++		SKSE::GetTaskInterface()->AddTask([h = a->GetHandle()]() {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!a || !StartPee(a, true, "SkyrimNet")) return;
++			if (BR::netNarrate) NetEvent(a, std::format("{} stepped aside, lowered her clothes and relieved herself, peeing on the ground.", a->GetDisplayFullName()));
++		});
++	}
++
++	// for our other plugins / scripts: BodyReactions.Pee(actor) / Accident(actor)
++	void Api_Pee(RE::StaticFunctionTag*, RE::Actor* a) { StartPee(a, true, "script"); }
++	void Api_Accident(RE::StaticFunctionTag*, RE::Actor* a) { StartPee(a, false, "script"); }
++
++	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
++	{
++		vm->RegisterFunction("Pee_IsEligible", "BodyReactions", Pee_IsEligible);
++		vm->RegisterFunction("Pee_Execute", "BodyReactions", Pee_Execute);
++		vm->RegisterFunction("Pee", "BodyReactions", Api_Pee);
++		vm->RegisterFunction("Accident", "BodyReactions", Api_Accident);
++		return true;
++	}
++
++	void RegisterSkyrimNet()
++	{
++		if (!g_skyrimNet) return;
++		const char* desc = BR::netSelf ?
++			"Use when this woman needs to pee and does it now: the player tells her she can go or gives her permission, or she asks first and is allowed, or she simply decides to relieve herself where she is. She steps aside, lowers her clothes and urinates on the ground." :
++			"Use ONLY when the player explicitly tells this woman to pee now or gives her permission to relieve herself. She lowers her clothes and urinates on the ground.";
++		Static("SkyrimNetApi", "RegisterAction", RE::BSFixedString("RelieveHerself"), RE::BSFixedString(desc),
++			RE::BSFixedString("BodyReactions"), RE::BSFixedString("Pee_IsEligible"),
++			RE::BSFixedString("BodyReactions"), RE::BSFixedString("Pee_Execute"),
++			RE::BSFixedString(""), RE::BSFixedString("PAPYRUS"), static_cast<std::int32_t>(1), RE::BSFixedString("{}"),
++			RE::BSFixedString(""), RE::BSFixedString(""));
++		logger::info("SkyrimNet action registered");
++	}
++
++	RE::Actor* TestTarget()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		auto lists = RE::ProcessLists::GetSingleton();
++		if (!pc || !lists) return nullptr;
++		RE::Actor* best = nullptr;
++		float      bestD = 800.0f * 800.0f;
++		for (auto& h : lists->highActorHandles) {
++			auto ap = h.get();
++			auto a = ap.get();
++			if (!Usable(a)) continue;
++			const float d = a->GetPosition().GetSquaredDistance(pc->GetPosition());
++			if (d < bestD) {
++				bestD = d;
++				best = a;
++			}
++		}
++		return best;
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			g_ejection = REX::W32::GetModuleHandleW(L"EjectionFramework") != nullptr;
++			g_bloodpool = REX::W32::GetModuleHandleW(L"DynamicBloodpoolFramework") != nullptr;
++			g_oar = REX::W32::GetModuleHandleW(L"OpenAnimationReplacer") != nullptr;
++			g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++			auto dh = RE::TESDataHandler::GetSingleton();
++			g_esp = dh && dh->LookupModByName(BR::kEsp);
++			BR::RegisterMenu();
++			logger::info("Ready: EjectionFramework {}, Bloodpool {}, OAR {}, SkyrimNet {}, esp {}", g_ejection, g_bloodpool, g_oar, g_skyrimNet, g_esp);
++		}
++		if (m->type == SKSE::MessagingInterface::kPostLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
++			std::scoped_lock l(g_lock);
++			g_busy.clear();
++			g_lastNet.clear();
++			SKSE::GetTaskInterface()->AddTask([]() { RegisterSkyrimNet(); });
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "BodyReactions.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++		return s;
++	}
++
++	struct BoolKey { const char* key; std::atomic<bool>* value; };
++	struct IntKey { const char* key; std::atomic<int>* value; int lo, hi; };
++	const BoolKey kBools[] = { { "bEnabled", &BR::enabled }, { "bNotify", &BR::notify },
++		{ "bStand1", &BR::stand[0] }, { "bStand2", &BR::stand[1] }, { "bStand3", &BR::stand[2] },
++		{ "bSquat1", &BR::squat[0] }, { "bSquat2", &BR::squat[1] }, { "bSquat3", &BR::squat[2] },
++		{ "bFuta", &BR::futa }, { "bUndress", &BR::undress }, { "bAccidentAnim", &BR::accidentAnim }, { "bSplash", &BR::splash },
++		{ "bNetSelf", &BR::netSelf }, { "bNetNarrate", &BR::netNarrate } };
++	const IntKey kInts[] = { { "iStrength", &BR::strength, -1, 3 }, { "iPeeSec", &BR::peeSec, 3, 30 }, { "iAccidentSec", &BR::accidentSec, 2, 20 },
++		{ "iNetWho", &BR::netWho, 0, 2 }, { "iNetCdHours", &BR::netCdHours, 0, 48 } };
++}
++
++namespace BR
++{
++	Status GetStatus()
++	{
++		Status s;
++		s.ejection = g_ejection;
++		s.bloodpool = g_bloodpool;
++		s.esp = g_esp;
++		s.oar = g_oar;
++		s.skyrimNet = g_skyrimNet;
++		std::scoped_lock l(g_lock);
++		for (auto& [id, b] : g_busy) if (b.active) ++s.busy;
++		return s;
++	}
++
++	void RunTest(Test a_what)
++	{
++		SKSE::GetTaskInterface()->AddTask([a_what]() {
++			auto a = TestTarget();
++			if (!a) {
++				RE::DebugNotification("Body Reactions: no woman nearby");
++				return;
++			}
++			if (a_what == Test::kStop) StopAll(a);
++			else if (!StartPee(a, a_what == Test::kPee, "menu test")) RE::DebugNotification("Body Reactions: she is busy or not valid");
++		});
++	}
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) continue;
++			const auto k = Trim(line.substr(0, eq));
++			int        v = 0;
++			try { v = std::stoi(Trim(line.substr(eq + 1))); } catch (...) { continue; }
++			for (auto& s : kInts) if (k == s.key) *s.value = std::clamp(v, s.lo, s.hi);
++			for (auto& s : kBools) if (k == s.key) *s.value = v != 0;
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) return;
++		f << "[Body Reactions]\n; iNetWho: 0 nobody, 1 followers, 2 any woman. iStrength: -1 random, 0-3\n";
++		for (auto& s : kBools) f << s.key << " = " << int(s.value->load()) << "\n";
++		for (auto& s : kInts) f << s.key << " = " << s.value->load() << "\n";
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	BR::LoadSettings();
++	BR::SaveSettings();
++	SKSE::GetPapyrusInterface()->Register(RegisterNatives);
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	logger::info("Body Reactions loaded");
++	return true;
++}
+diff -ruN a/xmake.lua b/xmake.lua
+--- a/xmake.lua	2026-12-31 01:03:07.675450041 -0500
++++ b/xmake.lua	2026-12-31 01:03:07.676513463 -0500
+@@ -203,3 +203,18 @@
+     add_headerfiles("cc/**.h")
+     add_includedirs("cc", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Body Reactions (pee / poop visuals without PNO, SkyrimNet relieve action)
++target("BodyReactions")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "BodyReactions",
++        author = "CorpseFarts",
++        description = "Body Reactions: GS pee animations, stream and puddle without PNO"
++    })
++
++    add_files("br/**.cpp")
++    add_headerfiles("br/**.h")
++    add_includedirs("br", "src")
++    set_pcxxheader("src/pch.h")
