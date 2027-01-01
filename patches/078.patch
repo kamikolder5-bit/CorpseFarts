@@ -1,0 +1,302 @@
+diff -ruN a/br/Menu.cpp b/br/Menu.cpp
+--- a/br/Menu.cpp	2027-01-01 12:08:26.389747580 -0500
++++ b/br/Menu.cpp	2027-01-01 12:08:26.420634820 -0500
+@@ -140,6 +140,8 @@
+ 		Check(BR::needsPlayer, "Me##ndp");
+ 		ImGui::SameLine();
+ 		Check(BR::needsFollowers, "My female followers##ndf");
++		ImGui::SameLine();
++		Check(BR::needsListed, "Women on My list (Fear)##ndl");
+ 		Check(BR::needsAccident, "Accident at 100% (can't hold it any longer)##nda");
+ 		Check(BR::needsVampires, "Vampires have needs too (Serana...)##ndv");
+ 		ImGui::TextDisabled("Off: vampires never eat or drink, so they are never tracked.");
+diff -ruN a/br/Settings.h b/br/Settings.h
+--- a/br/Settings.h	2027-01-01 12:08:26.389916466 -0500
++++ b/br/Settings.h	2027-01-01 12:08:51.280528833 -0500
+@@ -44,6 +44,7 @@
+ 	inline std::atomic<bool> needs{ true };
+ 	inline std::atomic<bool> needsPlayer{ true };
+ 	inline std::atomic<bool> needsFollowers{ true };
++	inline std::atomic<bool> needsListed{ false };  // women on My list (Body Reactions - Fear)
+ 	inline std::atomic<int>  bladderRate{ 6 };   // % per game hour
+ 	inline std::atomic<int>  bowelRate{ 3 };
+ 	inline std::atomic<int>  drinkAdd{ 15 };     // ale, mead, wine, water, milk...
+@@ -110,3 +111,11 @@
+ 	void SaveSettings();
+ 	void RegisterMenu();
+ }
++
++// from the Fear module (fbr/main.cpp)
++namespace FBR
++{
++	bool IsListed(RE::Actor* a);
++	bool DiaperCatch(RE::Actor* a, bool a_mess);
++	void ShameReaction(RE::Actor* a, bool a_pee);
++}
+diff -ruN a/br/fbr/Menu.cpp b/br/fbr/Menu.cpp
+--- a/br/fbr/Menu.cpp	2027-01-01 12:08:26.390798555 -0500
++++ b/br/fbr/Menu.cpp	2027-01-01 12:08:26.420294150 -0500
+@@ -108,6 +108,10 @@
+ 					done |= ImGui::IsItemDeactivatedAfterEdit();
+ 					changed |= ImGui::SliderInt("Soil every##rsh", &n.rSoilHours, 1, 96, "%d game hours");
+ 					done |= ImGui::IsItemDeactivatedAfterEdit();
++					changed |= ImGui::SliderInt("Pee##rp", &n.rPee, 0, 100, "%d%%");
++					done |= ImGui::IsItemDeactivatedAfterEdit();
++					changed |= ImGui::SliderInt("Pee every##rph", &n.rPeeHours, 1, 96, "%d game hours");
++					done |= ImGui::IsItemDeactivatedAfterEdit();
+ 					ImGui::TextDisabled("Fear, low health and shock (each trigger must be enabled in Triggers)");
+ 					changed |= ImGui::SliderInt("Pee##tp", &n.tPee, 0, 100, "%d%%");
+ 					done |= ImGui::IsItemDeactivatedAfterEdit();
+@@ -186,10 +190,11 @@
+ 		TriggerUi(FBR::shock, true, true, true, false);
+ 		ImGui::SeparatorText("Random leak");
+ 		ImGui::TextDisabled("Women on your list (not Serana, not the player). Each woman rolls on her own timer.");
+-		TriggerUi(FBR::rnd, false, false, true, true);
++		TriggerUi(FBR::rnd, true, false, true, true);
+ 		if (FBR::rnd.on) {
+ 			Slider("Fart every (average)##rh", FBR::rndHours, 1, 48, "%d game hours");
+ 			Slider("Soil every (average)##rs", FBR::rndSoilHours, 1, 96, "%d game hours");
++			Slider("Pee every (average)##rp", FBR::rndPeeHours, 1, 96, "%d game hours");
+ 			ImGui::TextDisabled("Farts can still happen while she is stained; a new stain waits until she is clean.");
+ 		}
+ 		ImGui::SeparatorText("Enemies");
+diff -ruN a/br/fbr/Settings.h b/br/fbr/Settings.h
+--- a/br/fbr/Settings.h	2027-01-01 12:08:26.392458513 -0500
++++ b/br/fbr/Settings.h	2027-01-01 12:08:26.419483740 -0500
+@@ -33,9 +33,10 @@
+ 	inline Trigger lowHealth{ "LowHealth", "Low health in combat", { true }, { 40 }, { 5 }, { 15 }, { 0 } };
+ 	inline Trigger shock{ "Shock", "Shock spells", { true }, { 40 }, { 15 }, { 20 }, { 0 } };
+ 	inline Trigger playerShock{ "PlayerShock", "Player hit by shock (female player only)", { true }, { 25 }, { 0 }, { 10 }, { 0 } };
+-	inline Trigger rnd{ "Random", "Random leak (women on my list)", { false }, { 0 }, { 0 }, { 10 }, { 30 } };
++	inline Trigger rnd{ "Random", "Random leak (women on my list)", { false }, { 15 }, { 0 }, { 10 }, { 30 } };
+ 	inline std::atomic<int> rndHours{ 4 };      // fart: average game hours between rolls, per woman
+ 	inline std::atomic<int> rndSoilHours{ 24 }; // soil: average game hours between rolls, per woman
++	inline std::atomic<int> rndPeeHours{ 12 };  // pee: average game hours between rolls, per woman
+ 	inline Trigger* const kTriggers[] = { &fear, &lowHealth, &shock, &playerShock, &rnd };
+ 
+ 	// ---- Enemies (women hostile to the player; own chances)
+@@ -147,6 +148,7 @@
+ 		bool own = false;
+ 		int  rFart = 30, rSoil = 10, rFartHours = 4, rSoilHours = 24;  // random leak
+ 		int  tPee = 40, tPoop = 10, tSoil = 15;                        // fear / low health / shock
++		int  rPee = 15, rPeeHours = 12;                                // random wetting
+ 		bool diaper = false;                                           // always wears a cloth diaper (put on by itself)
+ 	};
+ 	inline constexpr int kListNpcs = 0;       // NPCs affected
+diff -ruN a/br/fbr/main.cpp b/br/fbr/main.cpp
+--- a/br/fbr/main.cpp	2027-01-01 12:08:26.392566192 -0500
++++ b/br/fbr/main.cpp	2027-01-01 12:08:59.624203561 -0500
+@@ -17,6 +17,7 @@
+ 
+ // asks SkyrimNet for a short action description only (no dialogue); last format arg = name
+ #define DESC_ONLY " Respond ONLY with one short action description in third person between asterisks, under 15 words, like *{} puts her hands on her back, shocked but calm*. No spoken words, no dialogue."
++#define SHAME_REACT " She reacts in character, true to her personality and her bio: deep shame and embarrassment, blushing, trembling, maybe tears or crying, covering herself, a desperate excuse, or an angry denial. Respond with a short action between asterisks and, if it fits, one short line she says."
+ using namespace std::chrono_literals;
+ 
+ namespace
+@@ -699,7 +700,8 @@
+ 			if ((follower && FBR::netFollowers) || (!follower && FBR::netNpcs)) {
+ 				const std::string c = FBR::netCause ? " from " + cause : "";
+ 				std::string smell = (r.poop || r.soil) ? " There is a foul smell of feces coming from her." : " There is a visible wet patch and the smell of urine.";
+-				Narrate(a, std::format("*{} just {}{}.{}*" DESC_ONLY, name, What(r), c, r.fart && !r.pee ? "" : smell, name));
++				if (r.pee || r.poop || r.soil) Narrate(a, std::format("*{} just {}{}.{}*" SHAME_REACT, name, What(r), c, smell));
++				else Narrate(a, std::format("*{} just {}{}.*" DESC_ONLY, name, What(r), c, name));
+ 			}
+ 		});
+ 	}
+@@ -1303,6 +1305,7 @@
+ 	// Random leak: each affected woman (not Serana, not the player) rolls on her own timer
+ 	std::unordered_map<RE::FormID, float> g_nextRandom;  // fart timers
+ 	std::unordered_map<RE::FormID, float> g_nextSoil;    // soil timers
++	std::unordered_map<RE::FormID, float> g_nextPee;     // pee timers
+ 
+ 	// true when this woman's timer is due (and schedules the next one)
+ 	bool Due(std::unordered_map<RE::FormID, float>& m, RE::FormID id, float now, float avg)
+@@ -1327,13 +1330,14 @@
+ 		const float now = Now();
+ 		const float fartAvg = static_cast<float>(std::max(1, FBR::rndHours.load()));
+ 		const float soilAvg = static_cast<float>(std::max(1, FBR::rndSoilHours.load()));
++		const float peeAvg = static_cast<float>(std::max(1, FBR::rndPeeHours.load()));
+ 		for (auto& h : lists->highActorHandles) {
+ 			auto ap = h.get();
+ 			auto a = ap.get();
+ 			if (!Eligible(a) || a->IsInCombat() || LoonaManaged(a)) continue;
+ 			const RE::FormID id = a->GetFormID();
+-			int   soilPct = FBR::rnd.soil, fartPct = FBR::rnd.fart;
+-			float sAvg = soilAvg, fAvg = fartAvg;
++			int   soilPct = FBR::rnd.soil, fartPct = FBR::rnd.fart, peePct = FBR::rnd.pee;
++			float sAvg = soilAvg, fAvg = fartAvg, pAvg = peeAvg;
+ 			FBR::ListedNpc own;
+ 			const bool hasOwn = OwnSettings(a, own);
+ 			if (!hasOwn && !FBR::rnd.on) continue;  // global random leak off, and no settings of her own
+@@ -1342,22 +1346,27 @@
+ 				fartPct = own.rFart;
+ 				sAvg = static_cast<float>(std::max(1, own.rSoilHours));
+ 				fAvg = static_cast<float>(std::max(1, own.rFartHours));
++				peePct = own.rPee;
++				pAvg = static_cast<float>(std::max(1, own.rPeeHours));
+ 			}
+ 			Result r;
+ 			// soil: its own chance and timer, never while she is still stained
+-			if (!IsSoiled(a) && Due(g_nextSoil, id, now, sAvg) && Roll(soilPct)) r.soil = true;
++			if (Due(g_nextPee, id, now, pAvg) && Roll(peePct)) r.pee = true;
++			else if (!IsSoiled(a) && Due(g_nextSoil, id, now, sAvg) && Roll(soilPct)) r.soil = true;
+ 			// fart: its own chance and timer, also while stained
+ 			else if (Due(g_nextRandom, id, now, fAvg) && Roll(fartPct)) r.fart = true;
+ 			if (!Any(r)) continue;
+ 			r = Apply(a, r, false);
+ 			if (!Any(r)) continue;  // caught by a diaper (already narrated)
+ 			const std::string name = a->GetDisplayFullName();
+-			AddLog(std::format("{} {} (random)", name, r.soil ? "let out a wet fart and soiled herself a little" : "let out a short fart"));
++			AddLog(std::format("{} {} (random)", name, r.pee ? "wet herself" : r.soil ? "let out a wet fart and soiled herself a little" : "let out a short fart"));
+ 			if (r.soil) SendAccidentEvent(a, "follower_soiled", false, true);
++			if (r.pee) SendAccidentEvent(a, "follower_wet", true, false);
+ 			const bool follower = IsFollower(a);
+ 			if ((follower && FBR::netFollowers) || (!follower && FBR::netNpcs)) {
+-				Narrate(a, r.soil ?
+-					std::format("*{} suddenly goes stiff as a wet fart slips out of her and a little shit soils the back of her smallclothes. She looks very uncomfortable, a hand going to her back, her face frozen in shock.*" DESC_ONLY, name, name) :
++				if (r.pee) Narrate(a, std::format("*Without any warning, {} suddenly freezes as her bladder gives way: warm piss soaks her smallclothes and runs down her legs, and everyone nearby can see it.*" SHAME_REACT, name));
++				else Narrate(a, r.soil ?
++					std::format("*{} suddenly goes stiff as a wet fart slips out of her and a little shit soils the back of her smallclothes, with a smell others can notice.*" SHAME_REACT, name) :
+ 					std::format("*A short fart slips out of {} without warning. She freezes for a moment, embarrassed.*" DESC_ONLY, name, name));
+ 			}
+ 		}
+@@ -1590,6 +1599,7 @@
+ 		g_inWaterSince.clear();
+ 		g_lowHealthDone.clear();
+ 		g_nextRandom.clear();
++		g_nextPee.clear();
+ 		g_nextSoil.clear();
+ 		g_waitStart = -1.0f;
+ 	}
+@@ -1788,7 +1798,7 @@
+ 	};
+ 	const IntS kInts[] = {
+ 		{ "iCooldownSec", &FBR::cooldownSec, 0, 3600 }, { "iLowHealthPct", &FBR::lowHealthPct, 1, 99 }, { "iFartVolume", &FBR::fartVolume, 0, 200 },
+-		{ "iRandomHours", &FBR::rndHours, 1, 240 }, { "iRandomSoilHours", &FBR::rndSoilHours, 1, 240 }, { "iSoilAlpha", &FBR::soilAlpha, 0, 100 }, { "iSoilSlot", &FBR::soilSlot, 1, 32 }, { "iSoilMinHours", &FBR::soilMinHours, 1, 600 },
++		{ "iRandomHours", &FBR::rndHours, 1, 240 }, { "iRandomPeeHours", &FBR::rndPeeHours, 1, 240 }, { "iRandomSoilHours", &FBR::rndSoilHours, 1, 240 }, { "iSoilAlpha", &FBR::soilAlpha, 0, 100 }, { "iSoilSlot", &FBR::soilSlot, 1, 32 }, { "iSoilMinHours", &FBR::soilMinHours, 1, 600 },
+ 		{ "iSoilMaxHours", &FBR::soilMaxHours, 1, 600 }, { "iCleanWaterSec", &FBR::cleanWaterSec, 1, 60 },
+ 		{ "iSLeakHours", &FBR::sLeakHours, 1, 600 }, { "iSPhobiaCdHours", &FBR::sPhobiaCdHours, 0, 300 }, { "iSLowHealthPct", &FBR::sLowHealthPct, 1, 99 },
+ 		{ "iSCooldownSec", &FBR::sCooldownSec, 0, 3600 }, { "iSCleanMinHours", &FBR::sCleanMinHours, 1, 48 }, { "iSCleanMaxHours", &FBR::sCleanMaxHours, 1, 48 },
+@@ -2054,10 +2064,10 @@
+ 					ListedNpc n{ Trim(val.substr(0, p1)), static_cast<std::uint32_t>(std::stoul(val.substr(p1 + 1, p2 == std::string::npos ? std::string::npos : p2 - p1 - 1), nullptr, 16)),
+ 						p2 == std::string::npos ? "" : Trim(val.substr(p2 + 1, p3 == std::string::npos ? std::string::npos : p3 - p2 - 1)) };
+ 					if (p3 != std::string::npos) {
+-						int v[9] = {};
++						int v[11] = { 0, 30, 10, 4, 24, 40, 10, 15, 0, 15, 12 };
+ 						std::stringstream ss(val.substr(p3 + 1));
+ 						std::string tok;
+-						for (int k = 0; k < 9 && std::getline(ss, tok, ','); ++k) v[k] = std::stoi(Trim(tok));
++						for (int k = 0; k < 11 && std::getline(ss, tok, ','); ++k) v[k] = std::stoi(Trim(tok));
+ 						n.own = v[0] != 0;
+ 						n.rFart = std::clamp(v[1], 0, 100);
+ 						n.rSoil = std::clamp(v[2], 0, 100);
+@@ -2067,6 +2077,8 @@
+ 						n.tPoop = std::clamp(v[6], 0, 100);
+ 						n.tSoil = std::clamp(v[7], 0, 100);
+ 						n.diaper = v[8] != 0;
++						n.rPee = std::clamp(v[9], 0, 100);
++						n.rPeeHours = std::clamp(v[10], 1, 240);
+ 					}
+ 					std::scoped_lock lk(g_listLock);
+ 					g_lists[l].push_back(std::move(n));
+@@ -2124,7 +2136,7 @@
+ 		for (int l = 0; l < kListCount; ++l) {
+ 			for (auto& n : g_lists[l]) {
+ 				f << kListKeys[l] << " = " << n.file << "|" << std::format("{:X}", n.localId) << "|" << n.name;
+-				if (l == kListNpcs) f << "|" << int(n.own) << "," << n.rFart << "," << n.rSoil << "," << n.rFartHours << "," << n.rSoilHours << "," << n.tPee << "," << n.tPoop << "," << n.tSoil << "," << int(n.diaper);
++				if (l == kListNpcs) f << "|" << int(n.own) << "," << n.rFart << "," << n.rSoil << "," << n.rFartHours << "," << n.rSoilHours << "," << n.tPee << "," << n.tPoop << "," << n.tSoil << "," << int(n.diaper) << "," << n.rPee << "," << n.rPeeHours;
+ 				f << "\n";
+ 			}
+ 		}
+@@ -2134,6 +2146,38 @@
+ namespace FBR
+ {
+ 	void ModuleInit() { FBR::LoadSettings(); }
++
++	// Body Reactions needs: a woman could not hold it (not caught by a diaper) -> shame reaction
++	void ShameReaction(RE::Actor* a, bool a_pee)
++	{
++		if (!a || a->IsPlayerRef() || !FBR::net) return;
++		const bool follower = IsFollower(a);
++		if (!((follower && netFollowers) || (!follower && netNpcs))) return;
++		const std::string name = a->GetDisplayFullName();
++		Narrate(a, a_pee ?
++			std::format("*{} could not hold it any longer: her bladder gives way and she wets herself where she stands, piss soaking her clothes and pooling at her feet.*" SHAME_REACT, name) :
++			std::format("*{} could not hold it any longer: she soils herself where she stands, the mess and the smell impossible to hide.*" SHAME_REACT, name));
++	}
++
++	// Body Reactions needs: is she on My list?
++	bool IsListed(RE::Actor* a) { return a && !a->IsPlayerRef() && InList(a, kListNpcs); }
++
++	// Body Reactions needs: an accident from a full bladder / bowel. True if her diaper caught it.
++	bool DiaperCatch(RE::Actor* a, bool a_mess)
++	{
++		const int d = DiaperUser(a) ? WornDiaper(a) : 0;
++		if (d == 0) return false;
++		if (diaperOverflow && (a_mess ? d == 3 : d >= 2)) return false;
++		const int to = a_mess ? 3 : std::max(d, 2);
++		if (a_mess) PlayFart(a);
++		if (to != d) {
++			SetDiaper(a, d, to, false);
++			SendFBREvent(a, to == 3 ? "diaper_messy" : "diaper_wet");
++			DiaperNarrate(a, std::format("could not hold it any longer and had an accident in her cloth diaper: it caught everything, but now it is {}.", DiaperName(to)));
++		}
++		AddLog(std::format("{}: needs accident caught by the diaper ({} -> {})", a->GetDisplayFullName(), DiaperName(d), DiaperName(to)));
++		return true;
++	}
+ 	void ModuleMessage(SKSE::MessagingInterface::Message* m) { OnMessage(m); }
+ 	bool ModuleNatives(RE::BSScript::IVirtualMachine* vm) { return RegisterNatives(vm); }
+ 	void ModuleSave(SKSE::SerializationInterface* s)
+diff -ruN a/br/main.cpp b/br/main.cpp
+--- a/br/main.cpp	2027-01-01 12:08:26.393137261 -0500
++++ b/br/main.cpp	2027-01-01 12:08:51.280735918 -0500
+@@ -424,7 +424,12 @@
+ 		if (!BR::needs || !a || a->IsDead() || IsChildActor(a)) return false;
+ 		if (!BR::needsVampires && IsVampire(a)) return false;
+ 		if (a->IsPlayerRef()) return BR::needsPlayer;
+-		if (!BR::needsFollowers || !IsFollower(a) || !IsFemale(a)) return false;
++		if (!IsFemale(a)) return false;
++		if (IsFollower(a)) {
++			if (!BR::needsFollowers) return false;
++		} else if (!BR::needsListed || !FBR::IsListed(a)) {
++			return false;
++		}
+ 		std::scoped_lock l(g_lock);
+ 		return std::find(g_skip.begin(), g_skip.end(), BaseID(a)) == g_skip.end();
+ 	}
+@@ -453,7 +458,7 @@
+ 			RE::DebugNotification(msg.c_str());
+ 			return;
+ 		}
+-		Notify(std::format("{} needs to {}", name, what));
++		if (IsFollower(a)) Notify(std::format("{} needs to {}", name, what));
+ 		NetEvent(a, a_stage >= 2 ?
+ 		                std::format("{} desperately needs to {} and is struggling to hold it, squirming and pressing her legs together.", name, what) :
+ 		                std::format("{} is starting to feel that she needs to {} soon.", name, what));
+@@ -490,10 +495,16 @@
+ 			if (warnB) Warn(a, true, warnB);
+ 			if (warnW) Warn(a, false, warnW);
+ 			const std::string who = a->IsPlayerRef() ? "themself" : "herself";
++			if (!a->IsPlayerRef() && (accB || accW) && FBR::DiaperCatch(a, !accB)) {
++				Empty(a, accB, !accB);
++				continue;
++			}
+ 			if (accB && !IsBusy(a) && Start(a, false, false, "could not hold it")) {
+ 				NetEvent(a, std::format("{} could not hold it any longer and wet {}.", a->GetDisplayFullName(), who));
++				FBR::ShameReaction(a, true);
+ 			} else if (accW && !IsBusy(a) && Start(a, true, false, "could not hold it")) {
+ 				NetEvent(a, std::format("{} could not hold it any longer and soiled {}.", a->GetDisplayFullName(), who));
++				FBR::ShameReaction(a, false);
+ 			}
+ 		}
+ 	}
+@@ -673,7 +684,7 @@
+ 		{ "bSquat1", &BR::squat[0] }, { "bSquat2", &BR::squat[1] }, { "bSquat3", &BR::squat[2] },
+ 		{ "bFuta", &BR::futa }, { "bUndress", &BR::undress }, { "bAccidentAnim", &BR::accidentAnim }, { "bSplash", &BR::splash },
+ 		{ "bStreak", &BR::streak }, { "bPowers", &BR::powers },
+-		{ "bNeeds", &BR::needs }, { "bNeedsPlayer", &BR::needsPlayer }, { "bNeedsFollowers", &BR::needsFollowers }, { "bNeedsAccident", &BR::needsAccident }, { "bNeedsVampires", &BR::needsVampires },
++		{ "bNeeds", &BR::needs }, { "bNeedsPlayer", &BR::needsPlayer }, { "bNeedsFollowers", &BR::needsFollowers }, { "bNeedsListed", &BR::needsListed }, { "bNeedsAccident", &BR::needsAccident }, { "bNeedsVampires", &BR::needsVampires },
+ 		{ "bNetSelf", &BR::netSelf }, { "bNetNarrate", &BR::netNarrate }, { "bNetPoop", &BR::netPoop }, { "bNetPlayer", &BR::netPlayer } };
+ 	const IntKey kInts[] = { { "iStrength", &BR::strength, -1, 3 }, { "iPeeSec", &BR::peeSec, 3, 30 }, { "iAccidentSec", &BR::accidentSec, 2, 20 },
+ 		{ "iPoopSec", &BR::poopSec, 4, 30 }, { "iDeathPeePct", &BR::deathPeePct, 0, 100 },
