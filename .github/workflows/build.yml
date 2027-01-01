@@ -85,6 +85,8 @@ jobs:
           cp build/windows/x64/releasedbg/SeranaCompanion.dll seranacompanion/SKSE/Plugins/
           mkdir -p messenger/SKSE/Plugins
           cp build/windows/x64/releasedbg/SkyrimNetMessenger.dll messenger/SKSE/Plugins/
+          mkdir -p floorrest/SKSE/Plugins
+          cp build/windows/x64/releasedbg/FloorRest.dll floorrest/SKSE/Plugins/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -170,3 +172,8 @@ jobs:
         with:
           name: SkyrimNetMessenger-mod
           path: messenger/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FloorRest-mod
+          path: floorrest/

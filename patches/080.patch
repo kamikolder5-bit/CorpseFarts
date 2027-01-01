@@ -1,0 +1,859 @@
+diff -ruN a/fr/Menu.cpp b/fr/Menu.cpp
+--- a/fr/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/fr/Menu.cpp	2027-01-01 14:14:35.494184420 -0500
+@@ -0,0 +1,108 @@
++// Floor Rest menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	void Check(std::atomic<bool>& a_set, const char* a_label)
++	{
++		bool v = a_set.load();
++		if (ImGui::Checkbox(a_label, &v)) {
++			a_set = v;
++			FR::SaveSettings();
++		}
++	}
++
++	void Slider(const char* a_label, std::atomic<int>& a_set, int a_min, int a_max, const char* a_fmt = "%d")
++	{
++		int v = a_set.load();
++		ImGui::SliderInt(a_label, &v, a_min, a_max, a_fmt);
++		a_set = v;
++		if (ImGui::IsItemDeactivatedAfterEdit()) FR::SaveSettings();
++	}
++
++	const std::vector<int>& KeyList()
++	{
++		static std::vector<int> keys = []() {
++			std::vector<int> k;
++			for (int c = 1; c < 0xDF; ++c)
++				if (std::string(FR::KeyName(c)) != "?") k.push_back(c);
++			return k;
++		}();
++		return keys;
++	}
++
++	void KeyCombo(const char* a_label, std::atomic<int>& a_set, bool a_allowNone)
++	{
++		const int cur = a_set.load();
++		if (ImGui::BeginCombo(a_label, cur == 0 ? "None" : FR::KeyName(cur))) {
++			if (a_allowNone && ImGui::Selectable("None", cur == 0)) {
++				a_set = 0;
++				FR::SaveSettings();
++			}
++			for (int c : KeyList()) {
++				if (ImGui::Selectable(FR::KeyName(c), c == cur)) {
++					a_set = c;
++					FR::SaveSettings();
++				}
++			}
++			ImGui::EndCombo();
++		}
++	}
++
++	void __stdcall RenderMain()
++	{
++		const auto s = FR::GetStatus();
++		ImGui::SeparatorText("Status");
++		ImGui::Text("You: %s", s.player.c_str());
++		if (s.followers > 0) ImGui::Text("Followers resting on the floor: %d", s.followers);
++		if (ImGui::Button("Reset (stand everyone up)")) FR::ResetAll();
++		ImGui::SeparatorText("Controls");
++		Check(FR::enabled, "Enabled##en");
++		Check(FR::hotkeys, "Use hotkeys##hk");
++		KeyCombo("Sit key##sk", FR::sitKey, false);
++		KeyCombo("Sleep key##lk", FR::sleepKey, false);
++		KeyCombo("Sleep modifier (hold)##lm", FR::sleepMod, true);
++		ImGui::TextDisabled("Default: Z sits down, Left Shift + Z lies down to sleep. Press Z again to stand up.");
++		bool p = FR::powers.load();
++		if (ImGui::Checkbox("Give the powers 'Sit on the Floor' and 'Sleep on the Floor'##pw", &p)) {
++			FR::powers = p;
++			FR::SaveSettings();
++			FR::ApplyPowers();
++		}
++		if (!s.espFound) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "FloorRest.esp is not active: no powers.");
++		Check(FR::standOnMove, "Moving makes you stand up##mv");
++		ImGui::SeparatorText("Sleeping");
++		Check(FR::noInns, "Can't sleep on the floor inside an inn##inn");
++		Slider("Lie down for this long before the sleep menu##dl", FR::sleepMenuDelay, 1, 8, "%d sec");
++		Check(FR::standAfterSleep, "Get up after sleeping##gu");
++		ImGui::SeparatorText("Followers");
++		ImGui::TextDisabled("Through SkyrimNet: \"sit with me\", \"lie down and rest\", \"get up\".");
++		Check(FR::followersJoin, "Followers sit or lie down with you on their own##fj");
++		Check(FR::followersStand, "Followers stand up when you do##fs");
++		ImGui::SeparatorText("Other");
++		Check(FR::skyrimNet, "SkyrimNet (awareness and follower commands)##sn");
++		Check(FR::notify, "Notifications##nt");
++	}
++}
++
++namespace FR
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Floor Rest");
++		SKSEMenuFramework::AddSectionItem("Settings", RenderMain);
++		logger::info("Menu registered");
++	}
++}
+diff -ruN a/fr/Settings.h b/fr/Settings.h
+--- a/fr/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ b/fr/Settings.h	2027-01-01 14:14:35.494222409 -0500
+@@ -0,0 +1,40 @@
++#pragma once
++// Floor Rest: sit or sleep on the bare floor with a hotkey or a power; followers sit or lie down
++// with you when you ask them through SkyrimNet. SkyrimNet knows it is the bare floor, not a bedroll.
++#include <atomic>
++#include <string>
++
++namespace FR
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/FloorRest.ini";
++	inline constexpr auto kEsp = "FloorRest.esp";
++
++	inline std::atomic<bool> enabled{ true };
++	inline std::atomic<bool> hotkeys{ true };
++	inline std::atomic<int>  sitKey{ 0x2C };      // Z
++	inline std::atomic<int>  sleepKey{ 0x2C };    // Z
++	inline std::atomic<int>  sleepMod{ 0x2A };    // Left Shift (0 = none)
++	inline std::atomic<bool> powers{ true };      // give the two powers
++	inline std::atomic<bool> noInns{ true };      // can't sleep on the floor inside an inn
++	inline std::atomic<bool> standOnMove{ true }; // moving forward/back/sideways makes you stand up
++	inline std::atomic<bool> standAfterSleep{ true };
++	inline std::atomic<int>  sleepMenuDelay{ 3 };  // seconds lying down before the sleep menu
++	inline std::atomic<bool> followersJoin{ false };  // followers sit/lie down with you on their own
++	inline std::atomic<bool> followersStand{ true };  // followers stand up when you do
++	inline std::atomic<bool> skyrimNet{ true };
++	inline std::atomic<bool> notify{ true };
++
++	struct Status
++	{
++		std::string player;
++		int         followers = 0;
++		bool        espFound = false;
++	};
++	Status      GetStatus();
++	void        ApplyPowers();
++	void        ResetAll();
++	const char* KeyName(int a_code);
++	void        LoadSettings();
++	void        SaveSettings();
++	void        RegisterMenu();
++}
+diff -ruN a/fr/main.cpp b/fr/main.cpp
+--- a/fr/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/fr/main.cpp	2027-01-01 14:14:35.494235414 -0500
+@@ -0,0 +1,677 @@
++// Floor Rest: sit or sleep on the bare floor (hotkeys or powers). Sleeping uses an invisible vanilla
++// ground bedroll only to open the real sleep menu, so the game, SunHelm and "Rested" all work, but
++// SkyrimNet is told it is the bare floor. Followers sit or lie down beside you when asked.
++#include "Settings.h"
++
++
++namespace logger = SKSE::log;
++using namespace std::chrono_literals;
++
++namespace
++{
++	using Clock = std::chrono::steady_clock;
++	float Secs(Clock::time_point t) { return std::chrono::duration<float>(Clock::now() - t).count(); }
++
++	constexpr RE::FormID kBedrollGround = 0x000B8371;  // Skyrim.esm invisible ground bedroll (furniture)
++	constexpr RE::FormID kLocTypeInn = 0x0001CB87;
++	constexpr const char* kSitIdle = "IdleSitCrossLeggedEnter";
++	constexpr const char* kLieIdle = "IdleLayDownEnter";
++
++	enum Pose : int { kNone, kSitting, kLying };
++
++	// player
++	std::atomic<int>          g_pose{ kNone };
++	RE::ObjectRefHandle       g_bed;
++	bool                      g_bedPending = false;
++	Clock::time_point         g_bedAt{};
++	float                     g_sleepStart = 0.0f;
++	bool                      g_standPending = false;
++	Clock::time_point         g_standAt{};
++	int                       g_afterSheathe = kNone;  // rest once the weapon is away
++	Clock::time_point         g_sheatheAt{};
++	bool                      g_modHeld = false;
++	bool                      g_skyrimNet = false;
++
++	// followers
++	struct Fol
++	{
++		RE::ActorHandle   h;
++		bool              lie = false;
++		int               phase = 0;  // 0 walking over, 1 sending the idle, 2 resting
++		int               tries = 0;
++		Clock::time_point since{};
++	};
++	std::vector<Fol> g_fol;
++	std::mutex       g_lock;
++
++	RE::PlayerCharacter* PC() { return RE::PlayerCharacter::GetSingleton(); }
++
++	void Notify(const std::string& s)
++	{
++		if (FR::notify) RE::DebugNotification(s.c_str());
++	}
++
++	std::string Name(RE::Actor* a) { return a ? std::string(a->GetDisplayFullName()) : std::string(); }
++	bool        Female(RE::Actor* a)
++	{
++		auto b = a ? a->GetActorBase() : nullptr;
++		return b && b->IsFemale();
++	}
++	const char* His(RE::Actor* a) { return Female(a) ? "her" : "his"; }
++	const char* Him(RE::Actor* a) { return Female(a) ? "her" : "him"; }
++
++	// ------------------------------------------------------------ papyrus helpers
++	template <class... Args>
++	void Call(RE::TESObjectREFR* a_obj, const char* a_class, const char* a_fn, Args... a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a_obj) return;
++		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(a_obj->GetFormType(), a_obj);
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(std::forward<Args>(a_args)...);
++		vm->DispatchMethodCall(h, a_class, a_fn, args, cb);
++	}
++	void KeepOffset(RE::Actor* a, RE::Actor* to, float x, float y)
++	{
++		Call(a, "Actor", "KeepOffsetFromActor", static_cast<RE::Actor*>(to), x, y, 0.0f, 0.0f, 0.0f, 0.0f, 120.0f, 40.0f);
++	}
++	void ClearOffset(RE::Actor* a)
++	{
++		Call(a, "Actor", "ClearKeepOffsetFromActor");
++		Call(a, "Actor", "EvaluatePackage");
++	}
++
++	void NetEvent(RE::Actor* a, const std::string& a_text)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!g_skyrimNet || !FR::skyrimNet || !vm || !a) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("floor_rest"), RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, cb);
++	}
++
++	bool Idle(RE::Actor* a, const char* ev) { return a && a->NotifyAnimationGraph(ev); }
++	void GetUpAnim(RE::Actor* a)
++	{
++		if (!Idle(a, "IdleChairExitStart")) Idle(a, "IdleForceDefaultState");
++	}
++
++	// ------------------------------------------------------------ followers
++	bool IsResting(RE::Actor* a)
++	{
++		std::scoped_lock l(g_lock);
++		for (auto& f : g_fol)
++			if (f.h.get().get() == a) return true;
++		return false;
++	}
++
++	void StandFollower(RE::Actor* a, bool a_event)
++	{
++		if (!a) return;
++		{
++			std::scoped_lock l(g_lock);
++			std::erase_if(g_fol, [&](Fol& f) { return f.h.get().get() == a; });
++		}
++		GetUpAnim(a);
++		ClearOffset(a);
++		if (a_event) NetEvent(a, std::format("{} gets up off the floor.", Name(a)));
++	}
++
++	void StandAllFollowers(bool a_event)
++	{
++		std::vector<RE::ActorHandle> hs;
++		{
++			std::scoped_lock l(g_lock);
++			for (auto& f : g_fol) hs.push_back(f.h);
++		}
++		for (auto& h : hs) StandFollower(h.get().get(), a_event);
++	}
++
++	void RestFollower(RE::Actor* a, bool a_lie)
++	{
++		auto pc = PC();
++		if (!a || !pc || a->IsDead() || a->IsInCombat()) return;
++		if (a->AsActorState()->IsWeaponDrawn()) a->DrawWeaponMagicHands(false);
++		int idx = 0;
++		{
++			std::scoped_lock l(g_lock);
++			std::erase_if(g_fol, [&](Fol& f) { return f.h.get().get() == a; });
++			idx = static_cast<int>(g_fol.size());
++			Fol f;
++			f.h = a->GetHandle();
++			f.lie = a_lie;
++			f.since = Clock::now();
++			f.phase = 0;
++			g_fol.push_back(f);
++		}
++		const bool playerResting = g_pose != kNone;
++		if (playerResting && a->GetPosition().GetDistance(pc->GetPosition()) > 170.0f) {
++			const float side = (idx % 2 == 0) ? 95.0f : -95.0f;
++			KeepOffset(a, pc, side, a_lie ? -40.0f : 20.0f);
++		}
++		const std::string pn = Name(pc);
++		NetEvent(a, a_lie ? std::format("{} lies down on the bare floor to rest{}.", Name(a), playerResting ? " near " + pn : "")
++		                  : std::format("{} sits down cross-legged on the bare floor{}.", Name(a), playerResting ? " next to " + pn : ""));
++	}
++
++	std::vector<RE::Actor*> NearbyFollowers()
++	{
++		std::vector<RE::Actor*> out;
++		auto pc = PC();
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& h : lists->highActorHandles) {
++				auto a = h.get().get();
++				if (a && a != pc && !a->IsDead() && a->IsPlayerTeammate() && a->GetPosition().GetDistance(pc->GetPosition()) < 1500.0f) out.push_back(a);
++			}
++		}
++		return out;
++	}
++
++	void TickFollowers()
++	{
++		auto pc = PC();
++		std::vector<Fol> fs;
++		{
++			std::scoped_lock l(g_lock);
++			fs = g_fol;
++		}
++		for (auto& f : fs) {
++			auto a = f.h.get().get();
++			if (!a || a->IsDead() || !a->Is3DLoaded()) {
++				std::scoped_lock l(g_lock);
++				std::erase_if(g_fol, [&](Fol& x) { return x.h == f.h; });
++				continue;
++			}
++			if (a->IsInCombat() || pc->IsInCombat()) {
++				StandFollower(a, false);
++				continue;
++			}
++			const float dist = a->GetPosition().GetDistance(pc->GetPosition());
++			int  phase = f.phase, tries = f.tries;
++			if (phase == 0 && (dist < 190.0f || g_pose == kNone || Secs(f.since) > 8.0f)) {
++				ClearOffset(a);
++				phase = 1;
++			} else if (phase == 1) {
++				if (Idle(a, f.lie ? kLieIdle : kSitIdle)) {
++					phase = 2;
++				} else if (++tries > 12) {
++					std::scoped_lock l(g_lock);
++					std::erase_if(g_fol, [&](Fol& x) { return x.h == f.h; });
++					logger::info("{} could not start the rest idle", Name(a));
++					continue;
++				}
++			} else if (phase == 2 && dist > 700.0f) {
++				StandFollower(a, true);
++				continue;
++			}
++			std::scoped_lock l(g_lock);
++			for (auto& x : g_fol)
++				if (x.h == f.h) {
++					x.phase = phase;
++					x.tries = tries;
++				}
++		}
++	}
++
++	// ------------------------------------------------------------ player
++	bool InInn()
++	{
++		auto loc = PC()->GetCurrentLocation();
++		auto kw = RE::TESForm::LookupByID<RE::BGSKeyword>(kLocTypeInn);
++		return loc && kw && loc->HasKeyword(kw);
++	}
++
++	void DeleteBed()
++	{
++		if (auto b = g_bed.get()) {
++			b->Disable();
++			b->SetDelete(true);
++		}
++		g_bed.reset();
++		g_bedPending = false;
++	}
++
++	std::string CanRest(bool a_sleep)
++	{
++		auto pc = PC();
++		auto st = pc->AsActorState();
++		if (!FR::enabled) return "off";
++		if (pc->IsInCombat()) return "You can't rest while in combat.";
++		if (pc->IsOnMount()) return "You can't rest on horseback.";
++		if (st->IsSwimming()) return "You can't rest while swimming.";
++		if (st->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) return "You are already sitting or lying somewhere.";
++		if (!RE::ControlMap::GetSingleton()->IsMovementControlsEnabled()) return "You can't rest right now.";
++		if (a_sleep && FR::noInns && InInn()) return "I need to rent a room to sleep here.";
++		return {};
++	}
++
++	void Stand(bool a_event = true)
++	{
++		auto pc = PC();
++		const int was = g_pose.exchange(kNone);
++		g_standPending = false;
++		g_afterSheathe = kNone;
++		DeleteBed();
++		if (was == kNone) return;
++		GetUpAnim(pc);
++		if (a_event) NetEvent(pc, std::format("{} gets up off the floor.", Name(pc)));
++		if (FR::followersStand) StandAllFollowers(true);
++	}
++
++	void Rest(bool a_sleep)
++	{
++		auto pc = PC();
++		if (const auto why = CanRest(a_sleep); !why.empty()) {
++			if (why != "off") Notify(why);
++			return;
++		}
++		if (pc->AsActorState()->IsWeaponDrawn()) {  // put the weapon away, then rest
++			pc->DrawWeaponMagicHands(false);
++			g_afterSheathe = a_sleep ? kLying : kSitting;
++			g_sheatheAt = Clock::now();
++			return;
++		}
++		if (auto cam = RE::PlayerCamera::GetSingleton(); cam && cam->IsInFirstPerson()) cam->ForceThirdPerson();
++		if (!Idle(pc, a_sleep ? kLieIdle : kSitIdle)) {
++			Notify("You can't rest here right now.");
++			return;
++		}
++		g_pose = a_sleep ? kLying : kSitting;
++		const std::string n = Name(pc);
++		if (a_sleep) {
++			g_bedPending = true;
++			g_bedAt = Clock::now() + std::chrono::seconds(FR::sleepMenuDelay.load());
++			NetEvent(pc, std::format("{} lies down on the bare floor to sleep, with no bedroll or bed beneath {}.", n, Him(pc)));
++		} else {
++			NetEvent(pc, std::format("{} sits down cross-legged on the bare floor.", n));
++		}
++		if (FR::followersJoin)
++			for (auto a : NearbyFollowers())
++				if (!IsResting(a)) RestFollower(a, a_sleep);
++	}
++
++	void OpenSleepMenu()
++	{
++		auto pc = PC();
++		g_bedPending = false;
++		auto furn = RE::TESForm::LookupByID<RE::TESBoundObject>(kBedrollGround);
++		if (!furn) return;
++		DeleteBed();
++		auto ref = pc->PlaceObjectAtMe(furn, false);
++		if (!ref) return;
++		g_bed = ref->CreateRefHandle();
++		g_sleepStart = RE::Calendar::GetSingleton()->GetHoursPassed();
++		ref->ActivateRef(pc, 0, nullptr, 0, false);
++	}
++
++	void OnSleepMenuClosed()
++	{
++		if (!g_bed) return;
++		DeleteBed();
++		const float hours = RE::Calendar::GetSingleton()->GetHoursPassed() - g_sleepStart;
++		if (g_pose != kLying) return;
++		if (hours >= 0.9f) {
++			auto pc = PC();
++			NetEvent(pc, std::format("{} wakes up after sleeping about {} hour{} on the bare floor, with no bedroll.", Name(pc), static_cast<int>(hours + 0.5f), hours >= 1.5f ? "s" : ""));
++			if (FR::standAfterSleep) {
++				g_standPending = true;
++				g_standAt = Clock::now() + 1500ms;
++			}
++		}
++	}
++
++	void Tick()
++	{
++		auto pc = PC();
++		if (!pc || !pc->Is3DLoaded()) return;
++		if (g_pose != kNone && pc->IsInCombat()) Stand(false);
++		if (g_afterSheathe != kNone && Secs(g_sheatheAt) > 1.3f) {
++			const int p = g_afterSheathe;
++			g_afterSheathe = kNone;
++			if (!pc->AsActorState()->IsWeaponDrawn()) Rest(p == kLying);
++		}
++		if (g_bedPending && g_pose == kLying && Clock::now() >= g_bedAt && !RE::UI::GetSingleton()->GameIsPaused()) OpenSleepMenu();
++		if (g_standPending && Clock::now() >= g_standAt) Stand();
++		TickFollowers();
++	}
++
++	void StartTimer()
++	{
++		std::thread([]() {
++			for (;;) {
++				std::this_thread::sleep_for(250ms);
++				if (auto task = SKSE::GetTaskInterface()) task->AddTask([]() { Tick(); });
++			}
++		}).detach();
++	}
++
++	// ------------------------------------------------------------ input, powers, menus
++	bool MenusBlock()
++	{
++		auto ui = RE::UI::GetSingleton();
++		return !ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::Console::MENU_NAME) || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME) ||
++		       ui->IsMenuOpen(RE::CraftingMenu::MENU_NAME) || ui->IsMenuOpen(RE::SleepWaitMenu::MENU_NAME);
++	}
++
++	void OnSitCommand()
++	{
++		if (g_pose != kNone) Stand();
++		else Rest(false);
++	}
++	void OnSleepCommand()
++	{
++		if (g_pose == kLying) {
++			if (!g_bed) OpenSleepMenu();
++			return;
++		}
++		if (g_pose == kSitting) {
++			Stand();
++			g_afterSheathe = kLying;  // lie down once standing
++			g_sheatheAt = Clock::now() + 1200ms;
++			return;
++		}
++		Rest(true);
++	}
++
++	class Sinks :
++		public RE::BSTEventSink<RE::InputEvent*>,
++		public RE::BSTEventSink<RE::MenuOpenCloseEvent>,
++		public RE::BSTEventSink<RE::TESSpellCastEvent>
++	{
++	public:
++		static Sinks* Get()
++		{
++			static Sinks s;
++			return &s;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* a_ev, RE::BSTEventSource<RE::InputEvent*>*) override
++		{
++			if (!a_ev || !FR::enabled) return RE::BSEventNotifyControl::kContinue;
++			for (auto e = *a_ev; e; e = e->next) {
++				if (e->GetEventType() != RE::INPUT_EVENT_TYPE::kButton) continue;
++				auto b = e->AsButtonEvent();
++				if (!b) continue;
++				const auto dev = b->GetDevice();
++				if (dev == RE::INPUT_DEVICE::kKeyboard && static_cast<int>(b->GetIDCode()) == FR::sleepMod.load()) g_modHeld = b->IsPressed();
++				if (!b->IsDown() || MenusBlock()) continue;
++				// moving stands you up
++				if (FR::standOnMove && g_pose != kNone) {
++					auto ue = RE::UserEvents::GetSingleton();
++					const auto& q = b->QUserEvent();
++					if (q == ue->forward || q == ue->back || q == ue->strafeLeft || q == ue->strafeRight || q == ue->jump) {
++						SKSE::GetTaskInterface()->AddTask([]() { Stand(); });
++						continue;
++					}
++				}
++				if (!FR::hotkeys || dev != RE::INPUT_DEVICE::kKeyboard) continue;
++				const int  code = static_cast<int>(b->GetIDCode());
++				const bool mod = FR::sleepMod.load() == 0 || g_modHeld;
++				if (code == FR::sleepKey.load() && mod) {
++					SKSE::GetTaskInterface()->AddTask([]() { OnSleepCommand(); });
++				} else if (code == FR::sitKey.load() && !(g_modHeld && FR::sitKey.load() == FR::sleepKey.load())) {
++					SKSE::GetTaskInterface()->AddTask([]() { OnSitCommand(); });
++				}
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* e, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
++		{
++			if (e && !e->opening && e->menuName == RE::SleepWaitMenu::MENU_NAME)
++				SKSE::GetTaskInterface()->AddTask([]() { OnSleepMenuClosed(); });
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESSpellCastEvent* e, RE::BSTEventSource<RE::TESSpellCastEvent>*) override
++		{
++			if (!e || !e->object || e->object.get() != PC()) return RE::BSEventNotifyControl::kContinue;
++			auto dh = RE::TESDataHandler::GetSingleton();
++			auto sit = dh->LookupForm<RE::SpellItem>(0x801, FR::kEsp);
++			auto sleep = dh->LookupForm<RE::SpellItem>(0x803, FR::kEsp);
++			if (sit && e->spell == sit->GetFormID()) SKSE::GetTaskInterface()->AddTask([]() { OnSitCommand(); });
++			if (sleep && e->spell == sleep->GetFormID()) SKSE::GetTaskInterface()->AddTask([]() { OnSleepCommand(); });
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++
++	// ------------------------------------------------------------ SkyrimNet
++	bool FolEligible(RE::Actor* a)
++	{
++		return FR::enabled && FR::skyrimNet && a && !a->IsPlayerRef() && a->IsPlayerTeammate() && !a->IsInCombat() && !a->IsDead() &&
++		       a->AsActorState()->GetSitSleepState() == RE::SIT_SLEEP_STATE::kNormal;
++	}
++	bool Sit_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString) { return FolEligible(a); }
++	bool Lie_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString) { return FolEligible(a); }
++	bool Up_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString) { return a && IsResting(a); }
++	void Sit_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	{
++		if (FolEligible(a)) SKSE::GetTaskInterface()->AddTask([h = a->GetHandle()]() { RestFollower(h.get().get(), false); });
++	}
++	void Lie_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	{
++		if (FolEligible(a)) SKSE::GetTaskInterface()->AddTask([h = a->GetHandle()]() { RestFollower(h.get().get(), true); });
++	}
++	void Up_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString, RE::BSFixedString)
++	{
++		if (a) SKSE::GetTaskInterface()->AddTask([h = a->GetHandle()]() { StandFollower(h.get().get(), false); });
++	}
++
++	RE::BSFixedString GetStatusText(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!a || !FR::skyrimNet) return "";
++		if (a->IsPlayerRef()) {
++			switch (g_pose.load()) {
++			case kSitting: return std::format("{} is sitting cross-legged on the bare floor.", Name(a)).c_str();
++			case kLying: return std::format("{} is lying on the bare floor to sleep; there is no bedroll or bed under {}.", Name(a), Him(a)).c_str();
++			default: return "";
++			}
++		}
++		std::scoped_lock l(g_lock);
++		for (auto& f : g_fol)
++			if (f.h.get().get() == a)
++				return std::format("{} is {} on the bare floor{}.", Name(a), f.lie ? "lying down" : "sitting cross-legged", g_pose != kNone ? ", beside " + Name(PC()) : "").c_str();
++		return "";
++	}
++
++	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
++	{
++		vm->RegisterFunction("GetStatusText", "FloorRest", GetStatusText);
++		vm->RegisterFunction("Sit_IsEligible", "FloorRest", Sit_IsEligible);
++		vm->RegisterFunction("Sit_Execute", "FloorRest", Sit_Execute);
++		vm->RegisterFunction("Lie_IsEligible", "FloorRest", Lie_IsEligible);
++		vm->RegisterFunction("Lie_Execute", "FloorRest", Lie_Execute);
++		vm->RegisterFunction("Up_IsEligible", "FloorRest", Up_IsEligible);
++		vm->RegisterFunction("Up_Execute", "FloorRest", Up_Execute);
++		return true;
++	}
++
++	void RegisterAction(const char* a_name, const char* a_desc, const char* a_fn)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		const std::string elig = std::string(a_fn) + "_IsEligible", exec = std::string(a_fn) + "_Execute";
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_name), RE::BSFixedString(a_desc),
++			RE::BSFixedString("FloorRest"), RE::BSFixedString(elig.c_str()),
++			RE::BSFixedString("FloorRest"), RE::BSFixedString(exec.c_str()),
++			RE::BSFixedString(""), RE::BSFixedString("PAPYRUS"), static_cast<std::int32_t>(1),
++			RE::BSFixedString("{}"), RE::BSFixedString(""), RE::BSFixedString(""));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterAction", args, cb);
++	}
++
++	void RegisterSkyrimNet()
++	{
++		if (!g_skyrimNet) return;
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("floor_rest_status"), RE::BSFixedString("FloorRest"), RE::BSFixedString("GetStatusText"));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterDecorator", args, cb);
++		RegisterAction("SitOnFloor", "Use when the player asks the speaker, their follower, to sit down on the floor or ground (\"sit with me\", \"take a seat\", \"sit down here\") and the speaker agrees. The speaker sits cross-legged on the bare floor, next to the player if the player is resting.", "Sit");
++		RegisterAction("LieDownOnFloor", "Use when the player asks the speaker, their follower, to lie down or sleep on the floor or ground (\"lie down\", \"get some sleep\", \"rest here with me\") and the speaker agrees. The speaker lies down on the bare floor.", "Lie");
++		RegisterAction("GetUpFromFloor", "Use when the speaker is sitting or lying on the floor and stands up, because the player asks (\"get up\", \"let's go\") or because they want to.", "Up");
++		logger::info("SkyrimNet actions and decorator registered");
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* msg)
++	{
++		switch (msg->type) {
++		case SKSE::MessagingInterface::kDataLoaded:
++			g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++			RE::BSInputDeviceManager::GetSingleton()->AddEventSink<RE::InputEvent*>(Sinks::Get());
++			RE::UI::GetSingleton()->AddEventSink<RE::MenuOpenCloseEvent>(Sinks::Get());
++			RE::ScriptEventSourceHolder::GetSingleton()->AddEventSink<RE::TESSpellCastEvent>(Sinks::Get());
++			FR::RegisterMenu();
++			StartTimer();
++			logger::info("Ready (SkyrimNet {}, esp {})", g_skyrimNet, RE::TESDataHandler::GetSingleton()->LookupModByName(FR::kEsp) != nullptr);
++			break;
++		case SKSE::MessagingInterface::kPreLoadGame:
++			g_pose = kNone;
++			g_bed.reset();
++			g_bedPending = g_standPending = false;
++			g_afterSheathe = kNone;
++			{
++				std::scoped_lock l(g_lock);
++				g_fol.clear();
++			}
++			break;
++		case SKSE::MessagingInterface::kPostLoadGame:
++		case SKSE::MessagingInterface::kNewGame:
++			FR::ApplyPowers();
++			RegisterSkyrimNet();
++			break;
++		default:
++			break;
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "FloorRest.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++		return s;
++	}
++
++	struct BoolKey { const char* key; std::atomic<bool>* value; };
++	struct IntKey { const char* key; std::atomic<int>* value; int lo, hi; };
++	const BoolKey kBools[] = { { "bEnabled", &FR::enabled }, { "bHotkeys", &FR::hotkeys }, { "bPowers", &FR::powers }, { "bNoInns", &FR::noInns },
++		{ "bStandOnMove", &FR::standOnMove }, { "bStandAfterSleep", &FR::standAfterSleep }, { "bFollowersJoin", &FR::followersJoin },
++		{ "bFollowersStand", &FR::followersStand }, { "bSkyrimNet", &FR::skyrimNet }, { "bNotify", &FR::notify } };
++	const IntKey kInts[] = { { "iSitKey", &FR::sitKey, 1, 255 }, { "iSleepKey", &FR::sleepKey, 1, 255 }, { "iSleepModifier", &FR::sleepMod, 0, 255 },
++		{ "iSleepMenuDelay", &FR::sleepMenuDelay, 1, 8 } };
++}
++
++namespace FR
++{
++	Status GetStatus()
++	{
++		Status s;
++		switch (g_pose.load()) {
++		case kSitting: s.player = "sitting on the floor"; break;
++		case kLying: s.player = "lying on the floor"; break;
++		default: s.player = "standing"; break;
++		}
++		{
++			std::scoped_lock l(g_lock);
++			s.followers = static_cast<int>(g_fol.size());
++		}
++		s.espFound = RE::TESDataHandler::GetSingleton()->LookupModByName(kEsp) != nullptr;
++		return s;
++	}
++
++	void ApplyPowers()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			auto pc = PC();
++			auto dh = RE::TESDataHandler::GetSingleton();
++			if (!pc || !dh) return;
++			for (RE::FormID id : { 0x801u, 0x803u }) {
++				auto sp = dh->LookupForm<RE::SpellItem>(id, kEsp);
++				if (!sp) continue;
++				const bool want = enabled && powers;
++				if (want && !pc->HasSpell(sp)) pc->AddSpell(sp);
++				if (!want && pc->HasSpell(sp)) pc->RemoveSpell(sp);
++			}
++		});
++	}
++
++	void ResetAll()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			Stand(false);
++			StandAllFollowers(false);
++			Idle(PC(), "IdleForceDefaultState");
++		});
++	}
++
++	const char* KeyName(int c)
++	{
++		static const std::pair<int, const char*> kNames[] = {
++			{ 0x02, "1" }, { 0x03, "2" }, { 0x04, "3" }, { 0x05, "4" }, { 0x06, "5" }, { 0x07, "6" }, { 0x08, "7" }, { 0x09, "8" }, { 0x0A, "9" }, { 0x0B, "0" },
++			{ 0x0C, "-" }, { 0x0D, "=" }, { 0x0E, "Backspace" }, { 0x0F, "Tab" },
++			{ 0x10, "Q" }, { 0x11, "W" }, { 0x12, "E" }, { 0x13, "R" }, { 0x14, "T" }, { 0x15, "Y" }, { 0x16, "U" }, { 0x17, "I" }, { 0x18, "O" }, { 0x19, "P" },
++			{ 0x1A, "[" }, { 0x1B, "]" }, { 0x1C, "Enter" }, { 0x1D, "Left Ctrl" },
++			{ 0x1E, "A" }, { 0x1F, "S" }, { 0x20, "D" }, { 0x21, "F" }, { 0x22, "G" }, { 0x23, "H" }, { 0x24, "J" }, { 0x25, "K" }, { 0x26, "L" },
++			{ 0x27, ";" }, { 0x28, "'" }, { 0x29, "`" }, { 0x2A, "Left Shift" }, { 0x2B, "\\" },
++			{ 0x2C, "Z" }, { 0x2D, "X" }, { 0x2E, "C" }, { 0x2F, "V" }, { 0x30, "B" }, { 0x31, "N" }, { 0x32, "M" }, { 0x33, "," }, { 0x34, "." }, { 0x35, "/" },
++			{ 0x36, "Right Shift" }, { 0x37, "Num *" }, { 0x38, "Left Alt" }, { 0x39, "Space" }, { 0x3A, "Caps Lock" },
++			{ 0x3B, "F1" }, { 0x3C, "F2" }, { 0x3D, "F3" }, { 0x3E, "F4" }, { 0x3F, "F5" }, { 0x40, "F6" }, { 0x41, "F7" }, { 0x42, "F8" }, { 0x43, "F9" }, { 0x44, "F10" },
++			{ 0x47, "Num 7" }, { 0x48, "Num 8" }, { 0x49, "Num 9" }, { 0x4A, "Num -" }, { 0x4B, "Num 4" }, { 0x4C, "Num 5" }, { 0x4D, "Num 6" }, { 0x4E, "Num +" },
++			{ 0x4F, "Num 1" }, { 0x50, "Num 2" }, { 0x51, "Num 3" }, { 0x52, "Num 0" }, { 0x53, "Num ." }, { 0x57, "F11" }, { 0x58, "F12" },
++			{ 0x9C, "Num Enter" }, { 0x9D, "Right Ctrl" }, { 0xB5, "Num /" }, { 0xB8, "Right Alt" },
++			{ 0xC7, "Home" }, { 0xC8, "Up" }, { 0xC9, "Page Up" }, { 0xCB, "Left" }, { 0xCD, "Right" }, { 0xCF, "End" }, { 0xD0, "Down" },
++			{ 0xD1, "Page Down" }, { 0xD2, "Insert" }, { 0xD3, "Delete" },
++		};
++		for (auto& [k, n] : kNames)
++			if (k == c) return n;
++		return "?";
++	}
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) continue;
++			const auto k = Trim(line.substr(0, eq));
++			int        v = 0;
++			try { v = std::stoi(Trim(line.substr(eq + 1)), nullptr, 0); } catch (...) { continue; }
++			for (auto& s : kInts) if (k == s.key) *s.value = std::clamp(v, s.lo, s.hi);
++			for (auto& s : kBools) if (k == s.key) *s.value = v != 0;
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) return;
++		f << "[Floor Rest]\n; keys are DirectX scan codes (Z = 44, Left Shift = 42)\n";
++		for (auto& s : kBools) f << s.key << " = " << int(s.value->load()) << "\n";
++		for (auto& s : kInts) f << s.key << " = " << s.value->load() << "\n";
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	FR::LoadSettings();
++	FR::SaveSettings();
++	SKSE::GetPapyrusInterface()->Register(RegisterNatives);
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	logger::info("Floor Rest loaded");
++	return true;
++}
+diff -ruN a/xmake.lua b/xmake.lua
+--- a/xmake.lua	2027-01-01 14:14:35.491943215 -0500
++++ b/xmake.lua	2027-01-01 14:14:35.494589877 -0500
+@@ -261,3 +261,18 @@
+     add_headerfiles("msgr/**.h")
+     add_includedirs("msgr", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Floor Rest (sit or sleep on the floor)
++target("FloorRest")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "FloorRest",
++        author = "CorpseFarts",
++        description = "Sit or sleep on the floor"
++    })
++
++    add_files("fr/**.cpp")
++    add_headerfiles("fr/**.h")
++    add_includedirs("fr", "src")
++    set_pcxxheader("src/pch.h")
