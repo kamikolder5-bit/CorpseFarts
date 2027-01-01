@@ -1,0 +1,615 @@
+diff -ruN a/msgr/Menu.cpp b/msgr/Menu.cpp
+--- a/msgr/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/msgr/Menu.cpp	2027-01-01 13:55:37.721097999 -0500
+@@ -0,0 +1,78 @@
++// SkyrimNet Messenger menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	void Check(std::atomic<bool>& a_set, const char* a_label)
++	{
++		bool v = a_set.load();
++		if (ImGui::Checkbox(a_label, &v)) {
++			a_set = v;
++			MS::SaveSettings();
++		}
++	}
++
++	void Slider(const char* a_label, std::atomic<int>& a_set, int a_min, int a_max, const char* a_fmt = "%d")
++	{
++		int v = a_set.load();
++		ImGui::SliderInt(a_label, &v, a_min, a_max, a_fmt);
++		a_set = v;
++		if (ImGui::IsItemDeactivatedAfterEdit()) MS::SaveSettings();
++	}
++
++	const char* RankName(int r)
++	{
++		switch (r) {
++		case -1: return "anyone who doesn't hate you";
++		case 0: return "acquaintance or better";
++		case 1: return "friend or better";
++		case 2: return "confidant or better";
++		case 3: return "ally or better";
++		default: return "lover only";
++		}
++	}
++
++	void __stdcall RenderMain()
++	{
++		const auto s = MS::GetStatus();
++		ImGui::SeparatorText("Status");
++		if (s.busy) {
++			ImGui::Text("%s is fetching %s (%s)", s.messenger.c_str(), s.target.c_str(), s.phase.c_str());
++			if (ImGui::Button("Cancel the errand")) MS::Cancel();
++		} else {
++			ImGui::TextDisabled("No errand right now.");
++		}
++		ImGui::TextDisabled("Through SkyrimNet: tell a follower \"go find Ysolda and bring her here\".");
++		ImGui::SeparatorText("Settings");
++		Check(MS::enabled, "Enabled##en");
++		int r = MS::minRank.load();
++		if (ImGui::SliderInt("Comes if she/he is##rk", &r, -1, 4, RankName(r))) MS::minRank = r;
++		if (ImGui::IsItemDeactivatedAfterEdit()) MS::SaveSettings();
++		Check(MS::hatedRefuse, "People who dislike you always refuse##hr");
++		Slider("Stays with you for##st", MS::staySecs, 30, 900, "%d sec");
++		Slider("Time on the road when far away##tr", MS::travelSecs, 5, 120, "%d sec");
++		Check(MS::notify, "Notifications##nt");
++	}
++}
++
++namespace MS
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("SkyrimNet Messenger");
++		SKSEMenuFramework::AddSectionItem("Messenger", RenderMain);
++		logger::info("Menu registered");
++	}
++}
+diff -ruN a/msgr/Settings.h b/msgr/Settings.h
+--- a/msgr/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ b/msgr/Settings.h	2027-01-01 13:55:37.721146284 -0500
+@@ -0,0 +1,28 @@
++#pragma once
++// SkyrimNet Messenger: tell a follower to go fetch someone. The person only comes if they are on
++// good terms with the player; otherwise the follower comes back alone and says so. SKSE only, no esp.
++#include <atomic>
++#include <string>
++
++namespace MS
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/SkyrimNetMessenger.ini";
++
++	inline std::atomic<bool> enabled{ true };
++	inline std::atomic<int>  minRank{ 1 };        // relationship rank needed to come: 0 acquaintance, 1 friend, 2 confidant...
++	inline std::atomic<bool> hatedRefuse{ true }; // anyone who dislikes the player always refuses
++	inline std::atomic<int>  staySecs{ 180 };     // how long the person stays with the player (real seconds)
++	inline std::atomic<int>  travelSecs{ 20 };    // time "on the road" when the person is not nearby
++	inline std::atomic<bool> notify{ true };
++
++	struct Status
++	{
++		bool        busy = false;
++		std::string messenger, target, phase;
++	};
++	Status GetStatus();
++	void   Cancel();
++	void   LoadSettings();
++	void   SaveSettings();
++	void   RegisterMenu();
++}
+diff -ruN a/msgr/main.cpp b/msgr/main.cpp
+--- a/msgr/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/msgr/main.cpp	2027-01-01 13:55:37.721156623 -0500
+@@ -0,0 +1,475 @@
++// SkyrimNet Messenger: "Chie, go find Ysolda and bring her here." The follower goes to the person;
++// the person only comes if they are on good terms with the player, otherwise the follower comes back
++// alone and says so. Uses only Papyrus movement functions (KeepOffsetFromActor / MoveTo), no esp.
++#include "Settings.h"
++
++#include <cctype>
++#include <regex>
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	enum Phase : int { kIdle, kGoNear, kGoAway, kAway, kDeciding, kReturning, kArrived };
++	const char* kPhaseName[] = { "idle", "walking to them", "setting off", "on the road", "asking them", "coming back", "with you" };
++
++	struct Job
++	{
++		RE::ActorHandle m, t;
++		Phase           phase = kIdle;
++		std::chrono::steady_clock::time_point since{};
++		bool            willing = false;
++		bool            offscreen = false;
++		std::string     mName, tName;
++	};
++	Job                     g_job;
++	std::mutex              g_lock;
++	std::atomic<int>        g_rank{ 0 };
++	std::atomic<bool>       g_rankReady{ false };
++	bool                    g_skyrimNet = false;
++
++	using Clock = std::chrono::steady_clock;
++	float Secs(Clock::time_point t) { return std::chrono::duration<float>(Clock::now() - t).count(); }
++
++	void Notify(const std::string& s)
++	{
++		if (MS::notify) RE::DebugNotification(s.c_str());
++	}
++
++	// ------------------------------------------------------------ papyrus helpers
++	template <class... Args>
++	void Call(RE::TESObjectREFR* a_obj, const char* a_class, const char* a_fn, Args... a_args)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a_obj) return;
++		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(a_obj->GetFormType(), a_obj);
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(std::forward<Args>(a_args)...);
++		vm->DispatchMethodCall(h, a_class, a_fn, args, cb);
++	}
++
++	class RankCallback : public RE::BSScript::IStackCallbackFunctor
++	{
++	public:
++		void operator()(RE::BSScript::Variable a_result) override
++		{
++			g_rank = a_result.IsInt() ? a_result.GetSInt() : 0;
++			g_rankReady = true;
++		}
++		bool CanSave() const override { return false; }
++		void SetObject(const RE::BSTSmartPointer<RE::BSScript::Object>&) override {}
++	};
++
++	void AskRank(RE::Actor* t)
++	{
++		g_rankReady = false;
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !t) {
++			g_rank = 0;
++			g_rankReady = true;
++			return;
++		}
++		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(RE::Actor::FORMTYPE, t);
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb(new RankCallback());
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(RE::PlayerCharacter::GetSingleton()));
++		vm->DispatchMethodCall(h, "Actor", "GetRelationshipRank", args, cb);
++	}
++
++	void KeepOffset(RE::Actor* a, RE::Actor* to, float x, float y, float angZ)
++	{
++		Call(a, "Actor", "KeepOffsetFromActor", static_cast<RE::Actor*>(to), x, y, 0.0f, 0.0f, 0.0f, angZ, 150.0f, 60.0f);
++	}
++	void ClearOffset(RE::Actor* a)
++	{
++		Call(a, "Actor", "ClearKeepOffsetFromActor");
++		Call(a, "Actor", "EvaluatePackage");
++	}
++	void MoveTo(RE::Actor* a, RE::TESObjectREFR* to, float x, float y)
++	{
++		Call(a, "ObjectReference", "MoveTo", static_cast<RE::TESObjectREFR*>(to), x, y, 0.0f, true);
++	}
++
++	// somewhere behind the player, out of sight
++	std::pair<float, float> Behind(float d)
++	{
++		auto  pc = RE::PlayerCharacter::GetSingleton();
++		const float a = pc->GetAngleZ();
++		return { -std::sin(a) * d, -std::cos(a) * d };
++	}
++
++	// ------------------------------------------------------------ SkyrimNet
++	void Narrate(RE::Actor* speaker, RE::Actor* target, const std::string& a_text)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!g_skyrimNet || !vm || !speaker) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(speaker), static_cast<RE::Actor*>(target));
++		vm->DispatchStaticCall("SkyrimNetApi", "DirectNarration", args, cb);
++	}
++#define SAY " Respond in character with a short action between asterisks and one short line of speech."
++
++	// ------------------------------------------------------------ find someone by name
++	std::string Lower(std::string s)
++	{
++		for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++		return s;
++	}
++
++	int NameScore(RE::Actor* a, const std::string& want)
++	{
++		if (!a || a->IsDead() || a->IsPlayerRef()) return 0;
++		const std::string n = Lower(a->GetDisplayFullName());
++		if (n.empty()) return 0;
++		if (n == want) return 3;
++		if (n.starts_with(want + " ") || want.starts_with(n + " ")) return 2;
++		if (want.size() >= 4 && n.find(want) != std::string::npos) return 1;
++		return 0;
++	}
++
++	RE::Actor* FindPerson(const std::string& a_name, RE::Actor* exclude)
++	{
++		const std::string want = Lower(a_name);
++		if (want.empty()) return nullptr;
++		RE::Actor* best = nullptr;
++		int        bestScore = 0;
++		auto       consider = [&](RE::Actor* a, int bonus) {
++            if (!a || a == exclude) return;
++            const int s = NameScore(a, want);
++            if (s > 0 && s * 10 + bonus > bestScore) {
++                bestScore = s * 10 + bonus;
++                best = a;
++            }
++		};
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& h : lists->highActorHandles) consider(h.get().get(), 5);
++			for (auto& h : lists->middleHighActorHandles) consider(h.get().get(), 4);
++			for (auto& h : lists->middleLowActorHandles) consider(h.get().get(), 3);
++			for (auto& h : lists->lowActorHandles) consider(h.get().get(), 2);
++		}
++		if (bestScore < 30) {  // not found loaded with an exact name: look at every person in the world
++			auto [map, lock] = RE::TESForm::GetAllForms();
++			RE::BSReadLockGuard rl{ lock };
++			if (map) {
++				for (auto& [id, form] : *map) {
++					if (form && form->GetFormType() == RE::FormType::ActorCharacter) consider(form->As<RE::Actor>(), 0);
++				}
++			}
++		}
++		return best;
++	}
++
++	bool Near(RE::Actor* a, RE::Actor* b, float d)
++	{
++		if (!a || !b || !a->Is3DLoaded() || !b->Is3DLoaded()) return false;
++		if (a->GetParentCell() != b->GetParentCell() && (a->GetWorldspace() == nullptr || a->GetWorldspace() != b->GetWorldspace())) return false;
++		return a->GetPosition().GetDistance(b->GetPosition()) < d;
++	}
++
++	// ------------------------------------------------------------ the errand
++	void EndJob()
++	{
++		std::scoped_lock l(g_lock);
++		g_job = Job{};
++	}
++
++	void SetPhase(Phase p)
++	{
++		std::scoped_lock l(g_lock);
++		g_job.phase = p;
++		g_job.since = Clock::now();
++	}
++
++	void StartReturn(RE::Actor* m, RE::Actor* t, bool willing, bool offscreen)
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (offscreen || !Near(m, pc, 6000.0f)) {
++			const bool inside = pc->GetParentCell() && pc->GetParentCell()->IsInteriorCell();
++			const auto [dx, dy] = Behind(inside ? 500.0f : 1800.0f);
++			MoveTo(m, pc, dx, dy);
++			if (willing && t) MoveTo(t, pc, dx + 80.0f, dy);
++		}
++		KeepOffset(m, pc, -90.0f, -110.0f, 0.0f);
++		if (willing && t) KeepOffset(t, pc, 0.0f, 130.0f, 180.0f);
++		SetPhase(kReturning);
++	}
++
++	void Tick()
++	{
++		Job j;
++		{
++			std::scoped_lock l(g_lock);
++			j = g_job;
++		}
++		if (j.phase == kIdle) return;
++		auto m = j.m.get().get();
++		auto t = j.t.get().get();
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!m || m->IsDead() || !t || t->IsDead()) {
++			if (m) ClearOffset(m);
++			if (t) ClearOffset(t);
++			EndJob();
++			return;
++		}
++		const float el = Secs(j.since);
++		switch (j.phase) {
++		case kGoNear:
++			if (Near(m, t, 260.0f) || el > 90.0f) {
++				if (!Near(m, t, 260.0f)) MoveTo(m, t, 60.0f, 0.0f);
++				ClearOffset(m);
++				Narrate(m, t, std::format("*{} walks up to {} and tells them that {} wants to see them right away.*" SAY, j.mName, j.tName, pc->GetDisplayFullName()));
++				AskRank(t);
++				SetPhase(kDeciding);
++			}
++			break;
++		case kGoAway:
++			if (!Near(m, pc, 1900.0f) || el > 15.0f) {
++				ClearOffset(m);
++				MoveTo(m, t, 80.0f, 0.0f);
++				{
++					std::scoped_lock l(g_lock);
++					g_job.offscreen = true;
++				}
++				SetPhase(kAway);
++			}
++			break;
++		case kAway:
++			if (el > static_cast<float>(MS::travelSecs.load())) {
++				AskRank(t);
++				SetPhase(kDeciding);
++			}
++			break;
++		case kDeciding:
++			if (g_rankReady || el > 5.0f) {
++				const int rank = g_rank.load();
++				bool      willing = rank >= MS::minRank.load() && !t->IsHostileToActor(pc) && !t->IsInCombat();
++				if (MS::hatedRefuse && rank < 0) willing = false;
++				{
++					std::scoped_lock l(g_lock);
++					g_job.willing = willing;
++				}
++				logger::info("{} -> {}: rank {}, {}", j.mName, j.tName, rank, willing ? "comes" : "refuses");
++				StartReturn(m, t, willing, j.offscreen);
++			}
++			break;
++		case kReturning:
++			{
++				RE::Actor* lead = j.willing ? t : m;
++				if (Near(lead, pc, 350.0f) || el > 60.0f) {
++					if (!Near(lead, pc, 350.0f)) {
++						const auto [dx, dy] = Behind(150.0f);
++						MoveTo(m, pc, dx, dy);
++						if (j.willing) MoveTo(t, pc, -dx, -dy);
++					}
++					ClearOffset(m);  // back to following
++					if (j.willing) {
++						Narrate(t, pc, std::format("*{} arrives with {}, sent for by {}, and asks what {} wants.*" SAY, j.tName, j.mName, pc->GetDisplayFullName(), pc->GetDisplayFullName()));
++						Notify(std::format("{} came to see you", j.tName));
++						SetPhase(kArrived);
++					} else {
++						const std::string why = g_rank.load() < 0 ? std::format(", and that {} seemed to want nothing to do with {}", j.tName, pc->GetDisplayFullName()) : "";
++						Narrate(m, pc, std::format("*{} comes back, a little out of breath, to tell {} that {} refused to come{}.*" SAY, j.mName, pc->GetDisplayFullName(), j.tName, why));
++						Notify(std::format("{} refused to come", j.tName));
++						EndJob();
++					}
++				}
++			}
++			break;
++		case kArrived:
++			if (el > static_cast<float>(MS::staySecs.load()) || !Near(t, pc, 3000.0f)) {
++				ClearOffset(t);
++				logger::info("{} goes back to their routine", j.tName);
++				EndJob();
++			}
++			break;
++		default:
++			break;
++		}
++	}
++
++	void StartTimer()
++	{
++		std::thread([]() {
++			for (;;) {
++				std::this_thread::sleep_for(250ms);
++				if (auto task = SKSE::GetTaskInterface()) task->AddTask([]() { Tick(); });
++			}
++		}).detach();
++	}
++
++	// ------------------------------------------------------------ SkyrimNet action
++	std::string ParamName(const std::string& json)
++	{
++		static const std::regex re("\"(?:target|targetName|person|name)\"\\s*:\\s*\"([^\"]*)\"");
++		std::smatch m;
++		if (std::regex_search(json, m, re)) return m[1].str();
++		return {};
++	}
++
++	bool Fetch_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
++	{
++		if (!MS::enabled || !a || a->IsPlayerRef() || !a->IsPlayerTeammate() || a->IsInCombat() || a->IsDead()) return false;
++		std::scoped_lock l(g_lock);
++		return g_job.phase == kIdle;
++	}
++
++	void Fetch_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString a_params = "")
++	{
++		if (!Fetch_IsEligible(nullptr, a)) return;
++		const std::string name = ParamName(a_params.c_str());
++		logger::info("{} was asked to fetch '{}' ({})", a->GetDisplayFullName(), name, a_params.c_str());
++		SKSE::GetTaskInterface()->AddTask([h = a->GetHandle(), name]() {
++			auto m = h.get().get();
++			auto pc = RE::PlayerCharacter::GetSingleton();
++			if (!m) return;
++			auto t = FindPerson(name, m);
++			if (!t) {
++				Narrate(m, pc, std::format("*{} frowns: there is nobody called {} that they know of around here.*" SAY, m->GetDisplayFullName(), name));
++				return;
++			}
++			{
++				std::scoped_lock l(g_lock);
++				g_job = Job{};
++				g_job.m = m->GetHandle();
++				g_job.t = t->GetHandle();
++				g_job.mName = m->GetDisplayFullName();
++				g_job.tName = t->GetDisplayFullName();
++			}
++			Notify(std::format("{} goes to fetch {}", m->GetDisplayFullName(), t->GetDisplayFullName()));
++			if (Near(m, t, 8000.0f)) {
++				KeepOffset(m, t, 0.0f, 90.0f, 180.0f);
++				SetPhase(kGoNear);
++			} else {
++				KeepOffset(m, pc, 0.0f, -3500.0f, 0.0f);  // runs off behind you, out of sight
++				SetPhase(kGoAway);
++			}
++		});
++	}
++
++	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
++	{
++		vm->RegisterFunction("Fetch_IsEligible", "SkyrimNetMessenger", Fetch_IsEligible);
++		vm->RegisterFunction("Fetch_Execute", "SkyrimNetMessenger", Fetch_Execute);
++		return true;
++	}
++
++	void RegisterSkyrimNet()
++	{
++		if (!g_skyrimNet) return;
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("FetchPerson"),
++			RE::BSFixedString("Use when the player asks the speaker, their follower, to go find a named person and bring them here (\"go get Ysolda\", \"tell Hulda to come see me\"), and the speaker agrees now. The speaker leaves at once to fetch them. The person only comes if they want to. Not for abducting someone, not for items, not for someone already standing here."),
++			RE::BSFixedString("SkyrimNetMessenger"), RE::BSFixedString("Fetch_IsEligible"),
++			RE::BSFixedString("SkyrimNetMessenger"), RE::BSFixedString("Fetch_Execute"),
++			RE::BSFixedString(""), RE::BSFixedString("PAPYRUS"), static_cast<std::int32_t>(1),
++			RE::BSFixedString("{\"target\": \"exact name of the person to bring (e.g. 'Ysolda'); they may be elsewhere\"}"),
++			RE::BSFixedString(""), RE::BSFixedString(""));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterAction", args, cb);
++		logger::info("SkyrimNet action registered");
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* msg)
++	{
++		if (msg->type == SKSE::MessagingInterface::kDataLoaded) {
++			g_skyrimNet = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++			MS::RegisterMenu();
++			StartTimer();
++			logger::info("Ready (SkyrimNet {})", g_skyrimNet);
++		}
++		if (msg->type == SKSE::MessagingInterface::kPostLoadGame || msg->type == SKSE::MessagingInterface::kNewGame) {
++			EndJob();
++			RegisterSkyrimNet();
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "SkyrimNetMessenger.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++		return s;
++	}
++
++	struct BoolKey { const char* key; std::atomic<bool>* value; };
++	struct IntKey { const char* key; std::atomic<int>* value; int lo, hi; };
++	const BoolKey kBools[] = { { "bEnabled", &MS::enabled }, { "bHatedRefuse", &MS::hatedRefuse }, { "bNotify", &MS::notify } };
++	const IntKey  kInts[] = { { "iMinRank", &MS::minRank, -1, 4 }, { "iStaySecs", &MS::staySecs, 30, 900 }, { "iTravelSecs", &MS::travelSecs, 5, 120 } };
++}
++
++namespace MS
++{
++	Status GetStatus()
++	{
++		std::scoped_lock l(g_lock);
++		Status s;
++		s.busy = g_job.phase != kIdle;
++		s.messenger = g_job.mName;
++		s.target = g_job.tName;
++		s.phase = kPhaseName[g_job.phase];
++		return s;
++	}
++
++	void Cancel()
++	{
++		SKSE::GetTaskInterface()->AddTask([]() {
++			Job j;
++			{
++				std::scoped_lock l(g_lock);
++				j = g_job;
++			}
++			if (auto m = j.m.get().get()) ClearOffset(m);
++			if (auto t = j.t.get().get()) ClearOffset(t);
++			EndJob();
++		});
++	}
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) continue;
++			const auto k = Trim(line.substr(0, eq));
++			int        v = 0;
++			try { v = std::stoi(Trim(line.substr(eq + 1))); } catch (...) { continue; }
++			for (auto& s : kInts) if (k == s.key) *s.value = std::clamp(v, s.lo, s.hi);
++			for (auto& s : kBools) if (k == s.key) *s.value = v != 0;
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) return;
++		f << "[SkyrimNet Messenger]\n; iMinRank: -1 anyone who doesn't hate you, 0 acquaintance, 1 friend, 2 confidant, 3 ally, 4 lover\n";
++		for (auto& s : kBools) f << s.key << " = " << int(s.value->load()) << "\n";
++		for (auto& s : kInts) f << s.key << " = " << s.value->load() << "\n";
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	MS::LoadSettings();
++	MS::SaveSettings();
++	SKSE::GetPapyrusInterface()->Register(RegisterNatives);
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	logger::info("SkyrimNet Messenger loaded");
++	return true;
++}
+diff -ruN a/xmake.lua b/xmake.lua
+--- a/xmake.lua	2027-01-01 13:55:37.718827023 -0500
++++ b/xmake.lua	2027-01-01 13:55:37.721156623 -0500
+@@ -246,3 +246,18 @@
+     add_headerfiles("srcomp/**.h")
+     add_includedirs("srcomp", "src")
+     set_pcxxheader("src/pch.h")
++
++-- SkyrimNet Messenger (send a follower to fetch someone)
++target("SkyrimNetMessenger")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "SkyrimNetMessenger",
++        author = "CorpseFarts",
++        description = "Send a follower to fetch someone through SkyrimNet"
++    })
++
++    add_files("msgr/**.cpp")
++    add_headerfiles("msgr/**.h")
++    add_includedirs("msgr", "src")
++    set_pcxxheader("src/pch.h")
