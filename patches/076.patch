@@ -1,0 +1,110 @@
+diff -ruN a/br/fbr/Menu.cpp b/br/fbr/Menu.cpp
+--- a/br/fbr/Menu.cpp	2027-01-01 11:22:31.219638006 -0500
++++ b/br/fbr/Menu.cpp	2027-01-01 11:22:31.245419959 -0500
+@@ -90,10 +90,12 @@
+ 				ImGui::PopID();
+ 				continue;
+ 			}
+-			const std::string label = std::format("{}  ({}){}###npc", l[i].name, l[i].file, l[i].own ? "  - own settings" : "");
++			const std::string label = std::format("{}  ({}){}{}###npc", l[i].name, l[i].file, l[i].own ? "  - own settings" : "", l[i].diaper ? "  - diaper" : "");
+ 			if (ImGui::TreeNode(label.c_str())) {
+ 				auto n = g_editing.contains(i) ? g_editing[i] : l[i];
+ 				bool changed = false, done = false;
++				if (ImGui::Checkbox("Always wears a cloth diaper", &n.diaper)) done = true;
++				if (n.diaper) ImGui::TextDisabled("She puts on a clean one by herself whenever she has none (needs Diapers on, and 'women on my list').");
+ 				if (ImGui::Checkbox("Use her own settings", &n.own)) done = true;
+ 				if (!n.own) ImGui::TextDisabled("Uses the global values from Triggers.");
+ 				else {
+diff -ruN a/br/fbr/Settings.h b/br/fbr/Settings.h
+--- a/br/fbr/Settings.h	2027-01-01 11:22:31.219713532 -0500
++++ b/br/fbr/Settings.h	2027-01-01 11:22:31.244383699 -0500
+@@ -146,6 +146,7 @@
+ 		bool own = false;
+ 		int  rFart = 30, rSoil = 10, rFartHours = 4, rSoilHours = 24;  // random leak
+ 		int  tPee = 40, tPoop = 10, tSoil = 15;                        // fear / low health / shock
++		bool diaper = false;                                           // always wears a cloth diaper (put on by itself)
+ 	};
+ 	inline constexpr int kListNpcs = 0;       // NPCs affected
+ 	inline constexpr int kListBlacklist = 1;  // followers never affected
+diff -ruN a/br/fbr/main.cpp b/br/fbr/main.cpp
+--- a/br/fbr/main.cpp	2027-01-01 11:22:31.219358406 -0500
++++ b/br/fbr/main.cpp	2027-01-01 11:22:31.245220182 -0500
+@@ -106,6 +106,15 @@
+ 	std::vector<FBR::ListedNpc>    g_lists[FBR::kListCount];
+ 	std::unordered_set<RE::FormID> g_ids[FBR::kListCount];
+ 	std::unordered_map<RE::FormID, FBR::ListedNpc> g_own;  // NPCs with their own settings
++	std::unordered_set<RE::FormID> g_wearsDiaper;          // listed NPCs that always wear a diaper
++
++	bool WearsDiaperAlways(RE::Actor* a)
++	{
++		auto base = a ? a->GetActorBase() : nullptr;
++		if (!base) return false;
++		std::scoped_lock lk(g_listLock);
++		return g_wearsDiaper.contains(base->GetFormID()) || (base->faceNPC && g_wearsDiaper.contains(base->faceNPC->GetFormID()));
++	}
+ 	std::vector<FBR::PickEntry>    g_pick;
+ 
+ 	// ---------------------------------------------------------------- helpers
+@@ -180,11 +189,15 @@
+ 		std::scoped_lock l(g_listLock);
+ 		for (int i = 0; i < FBR::kListCount; ++i) {
+ 			g_ids[i].clear();
+-			if (i == FBR::kListNpcs) g_own.clear();
++			if (i == FBR::kListNpcs) {
++				g_own.clear();
++				g_wearsDiaper.clear();
++			}
+ 			for (auto& n : g_lists[i]) {
+ 				if (auto npc = dh ? dh->LookupForm<RE::TESNPC>(n.localId, n.file) : nullptr) {
+ 					g_ids[i].insert(npc->GetFormID());
+ 					if (i == FBR::kListNpcs && n.own) g_own[npc->GetFormID()] = n;
++					if (i == FBR::kListNpcs && n.diaper) g_wearsDiaper.insert(npc->GetFormID());
+ 				}
+ 			}
+ 		}
+@@ -1232,6 +1245,15 @@
+ 				}
+ 				if (worn == 0) {
+ 					g_diapers.erase(a->GetFormID());
++					if (WearsDiaperAlways(a) && !a->IsDead() && a->Is3DLoaded()) {
++						SKSE::GetTaskInterface()->AddTask([h = a->GetHandle()]() {
++							auto b = h.get();
++							if (b && WornDiaper(b.get()) == 0) {
++								SetDiaper(b.get(), 0, 1, false);
++								AddLog(std::format("{} puts on her usual clean diaper", b->GetDisplayFullName()));
++							}
++						});
++					}
+ 					continue;
+ 				}
+ 				if (!known || d.state != worn) {
+@@ -2024,10 +2046,10 @@
+ 					ListedNpc n{ Trim(val.substr(0, p1)), static_cast<std::uint32_t>(std::stoul(val.substr(p1 + 1, p2 == std::string::npos ? std::string::npos : p2 - p1 - 1), nullptr, 16)),
+ 						p2 == std::string::npos ? "" : Trim(val.substr(p2 + 1, p3 == std::string::npos ? std::string::npos : p3 - p2 - 1)) };
+ 					if (p3 != std::string::npos) {
+-						int v[8] = {};
++						int v[9] = {};
+ 						std::stringstream ss(val.substr(p3 + 1));
+ 						std::string tok;
+-						for (int k = 0; k < 8 && std::getline(ss, tok, ','); ++k) v[k] = std::stoi(Trim(tok));
++						for (int k = 0; k < 9 && std::getline(ss, tok, ','); ++k) v[k] = std::stoi(Trim(tok));
+ 						n.own = v[0] != 0;
+ 						n.rFart = std::clamp(v[1], 0, 100);
+ 						n.rSoil = std::clamp(v[2], 0, 100);
+@@ -2036,6 +2058,7 @@
+ 						n.tPee = std::clamp(v[5], 0, 100);
+ 						n.tPoop = std::clamp(v[6], 0, 100);
+ 						n.tSoil = std::clamp(v[7], 0, 100);
++						n.diaper = v[8] != 0;
+ 					}
+ 					std::scoped_lock lk(g_listLock);
+ 					g_lists[l].push_back(std::move(n));
+@@ -2093,7 +2116,7 @@
+ 		for (int l = 0; l < kListCount; ++l) {
+ 			for (auto& n : g_lists[l]) {
+ 				f << kListKeys[l] << " = " << n.file << "|" << std::format("{:X}", n.localId) << "|" << n.name;
+-				if (l == kListNpcs) f << "|" << int(n.own) << "," << n.rFart << "," << n.rSoil << "," << n.rFartHours << "," << n.rSoilHours << "," << n.tPee << "," << n.tPoop << "," << n.tSoil;
++				if (l == kListNpcs) f << "|" << int(n.own) << "," << n.rFart << "," << n.rSoil << "," << n.rFartHours << "," << n.rSoilHours << "," << n.tPee << "," << n.tPoop << "," << n.tSoil << "," << int(n.diaper);
+ 				f << "\n";
+ 			}
+ 		}
