@@ -1,0 +1,50 @@
+diff -ruN a/br/fbr/Menu.cpp b/br/fbr/Menu.cpp
+--- a/br/fbr/Menu.cpp	2027-01-01 11:33:25.039345872 -0500
++++ b/br/fbr/Menu.cpp	2027-01-01 11:33:25.061976112 -0500
+@@ -409,6 +409,8 @@
+ 		Slider("Clean turns wet after##dw", FBR::diaperDaysWet, 1, 10, "%d days");
+ 		Slider("Wet turns messy after##dm", FBR::diaperDaysMessy, 1, 10, "%d days");
+ 		Check(FBR::diaperOverflow, "Overflow when already dirty##dov");
++		Slider("Women who always wear one change a dirty one after##dsc", FBR::diaperSelfChangeHours, 0, 72, "%d game hours");
++		ImGui::TextDisabled("Only for women on My list with 'Always wears a cloth diaper'. 0 = they never change by themselves.");
+ 		ImGui::TextDisabled("Pee: clean -> wet. Poop/soil: -> messy (only the fart is heard). Dirty + overflow: the accident happens normally.");
+ 		if (ImGui::Button("Change the diaper of the woman I'm looking at")) FBR::ChangeDiaperOnTarget();
+ 		ImGui::TextDisabled("She needs a clean one in her inventory. Waiting and sleeping don't count toward the days.");
+diff -ruN a/br/fbr/Settings.h b/br/fbr/Settings.h
+--- a/br/fbr/Settings.h	2027-01-01 11:33:25.039238507 -0500
++++ b/br/fbr/Settings.h	2027-01-01 11:33:25.061156762 -0500
+@@ -118,6 +118,7 @@
+ 	inline std::atomic<int>  diaperDaysWet{ 3 };   // clean -> wet
+ 	inline std::atomic<int>  diaperDaysMessy{ 3 }; // wet -> messy
+ 	inline std::atomic<bool> diaperOverflow{ true };
++	inline std::atomic<int>  diaperSelfChangeHours{ 6 };  // women who always wear one change a dirty one themselves (game hours, 0 = never)
+ 
+ 	// ---- Player fart power (FearBodyReactions.esp)
+ 	inline std::atomic<int>  playerFartCdSec{ 60 };
+diff -ruN a/br/fbr/main.cpp b/br/fbr/main.cpp
+--- a/br/fbr/main.cpp	2027-01-01 11:33:25.039263538 -0500
++++ b/br/fbr/main.cpp	2027-01-01 11:33:25.061892165 -0500
+@@ -1262,6 +1262,14 @@
+ 				}
+ 			}
+ 			const float days = (now - d.since) / 24.0f;
++			if (worn >= 2 && WearsDiaperAlways(a) && FBR::diaperSelfChangeHours.load() > 0 && !a->IsInCombat() &&
++			    (now - d.since) >= static_cast<float>(FBR::diaperSelfChangeHours.load())) {
++				SetDiaper(a, worn, 1, false);
++				SendFBREvent(a, "diaper_changed");
++				AddLog(std::format("{} quietly changed her {} diaper for a clean one", a->GetDisplayFullName(), DiaperName(worn)));
++				DiaperNarrate(a, std::format("slipped away for a moment and discreetly changed her {} cloth diaper for a clean one.", DiaperName(worn)));
++				continue;
++			}
+ 			if (worn == 1 && days >= FBR::diaperDaysWet.load()) {
+ 				SetDiaper(a, 1, 2, false);
+ 				SendFBREvent(a, "diaper_wet");
+@@ -1787,7 +1795,7 @@
+ 		{ "iSPeeMin", &FBR::sPeeMin, -100, 100 }, { "iSFartMin", &FBR::sFartMin, -100, 100 }, { "iSDiaperMin", &FBR::sDiaperMin, -100, 100 },
+ 		{ "iSConfessMin", &FBR::sConfessMin, -100, 100 }, { "iSConfessMode", &FBR::sConfessMode, 0, 2 }, { "iSPeeCdHours", &FBR::sPeeCdHours, 0, 72 },
+ 		{ "iSFartCdHours", &FBR::sFartCdHours, 0, 72 }, { "iSGainCap", &FBR::sGainCap, 1, 50 }, { "iSLossCap", &FBR::sLossCap, 1, 50 },
+-		{ "iDiaperDaysWet", &FBR::diaperDaysWet, 1, 30 }, { "iDiaperDaysMessy", &FBR::diaperDaysMessy, 1, 30 },
++		{ "iDiaperDaysWet", &FBR::diaperDaysWet, 1, 30 }, { "iDiaperDaysMessy", &FBR::diaperDaysMessy, 1, 30 }, { "iDiaperSelfChangeHours", &FBR::diaperSelfChangeHours, 0, 72 },
+ 		{ "iPlayerFartCdSec", &FBR::playerFartCdSec, 0, 3600 }, { "iPlayerAccidentPct", &FBR::playerAccidentPct, 0, 100 }, { "iPlayerReact", &FBR::playerReact, 0, 2 },
+ 		{ "iELowHealthPct", &FBR::eLowHealthPct, 5, 75 },
+ 		{ "iESurrenderPct", &FBR::eSurrenderPct, 0, 100 }, { "iESurrenderMode", &FBR::eSurrenderMode, 0, 1 },
