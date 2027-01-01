@@ -1,0 +1,620 @@
+diff -ruN a/cc/Menu.cpp b/cc/Menu.cpp
+--- a/cc/Menu.cpp	2027-01-01 10:22:02.971751677 -0500
++++ b/cc/Menu.cpp	2027-01-01 10:24:15.670643367 -0500
+@@ -78,7 +78,8 @@
+ {
+ 	void RegisterMenu()
+ 	{
+-		if (!GetModuleHandleW(L"SKSEMenuFramework") || !SKSEMenuFramework::IsInstalled()) {
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
+ 			logger::warn("SKSE Menu Framework not installed: no menu");
+ 			return;
+ 		}
+diff -ruN a/srcomp/Menu.cpp b/srcomp/Menu.cpp
+--- a/srcomp/Menu.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/srcomp/Menu.cpp	2027-01-01 10:24:15.670251236 -0500
+@@ -0,0 +1,82 @@
++// Serana Companion menu (SKSE Menu Framework). SKSEMenuFramework.h is only included here.
++#ifndef NOMINMAX
++#	define NOMINMAX
++#endif
++#include "SKSEMenuFramework.h"
++
++#include "Settings.h"
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	void Check(std::atomic<bool>& a_set, const char* a_label)
++	{
++		bool v = a_set.load();
++		if (ImGui::Checkbox(a_label, &v)) {
++			a_set = v;
++			SC::SaveSettings();
++		}
++	}
++
++	void Slider(const char* a_label, std::atomic<int>& a_set, int a_min, int a_max, const char* a_fmt = "%d")
++	{
++		int v = a_set.load();
++		ImGui::SliderInt(a_label, &v, a_min, a_max, a_fmt);
++		a_set = v;
++		if (ImGui::IsItemDeactivatedAfterEdit()) SC::SaveSettings();
++	}
++
++	void __stdcall RenderMain()
++	{
++		const auto s = SC::GetStatus();
++		if (!s.found) {
++			ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "Serana not found (Dawnguard.esm missing?).");
++			return;
++		}
++		ImGui::Text("Serana: %s%s%s", s.loaded ? "nearby" : "not nearby", s.follower ? ", following you" : "", s.inCombat ? ", fighting" : "");
++		ImGui::SeparatorText("Combat stance");
++		int st = SC::stance.load();
++		if (ImGui::RadioButton("Wait for orders##s0", st == SC::kWait)) SC::SetStance(SC::kWait, true);
++		ImGui::SameLine();
++		if (ImGui::RadioButton("Defensive##s1", st == SC::kDefensive)) SC::SetStance(SC::kDefensive, true);
++		ImGui::SameLine();
++		if (ImGui::RadioButton("Free##s2", st == SC::kFree)) SC::SetStance(SC::kFree, true);
++		ImGui::TextDisabled("Wait for orders: stays out of fights until you tell her to attack.");
++		ImGui::TextDisabled("Defensive: only fights when you or she get hit. Free: fights like any follower.");
++		ImGui::TextDisabled("Only applies while she follows you.");
++		ImGui::TextDisabled("Through SkyrimNet: \"Serana, attack!\", \"stay back\", \"stay alert\", \"fight freely\".");
++		if (s.ordered) ImGui::TextColored(ImVec4(0.5f, 1, 0.5f, 1), "Attack order active until the fight is over.");
++		Check(SC::selfDefense, "In 'Wait for orders' she still fights back if she gets hit##sd");
++		Slider("Defensive: keeps fighting after a hit for##ds", SC::defendSecs, 5, 120, "%d sec");
++	}
++
++	void __stdcall RenderPersonality()
++	{
++		const auto s = SC::GetStatus();
++		ImGui::SeparatorText("Curiosity");
++		Check(SC::curiosity, "She comments on new places##cu");
++		Slider("Chance##cp", SC::curiosityPct, 0, 100, "%d%%");
++		Slider("At most once every##cc", SC::curiosityCdMin, 1, 30, "%d min");
++		if (!s.lastPlace.empty()) ImGui::TextDisabled("Last place: %s", s.lastPlace.c_str());
++		ImGui::SeparatorText("Other");
++		Check(SC::skyrimNet, "SkyrimNet (commands, reactions)##sn");
++		Check(SC::notify, "Notifications##nt");
++	}
++}
++
++namespace SC
++{
++	void RegisterMenu()
++	{
++		menuFramework = GetModuleHandleW(L"SKSEMenuFramework");
++		if (!menuFramework || !SKSEMenuFramework::IsInstalled()) {
++			logger::warn("SKSE Menu Framework not installed: no menu");
++			return;
++		}
++		SKSEMenuFramework::SetSection("Serana Companion");
++		SKSEMenuFramework::AddSectionItem("Combat", RenderMain);
++		SKSEMenuFramework::AddSectionItem("Personality", RenderPersonality);
++		logger::info("Menu registered");
++	}
++}
+diff -ruN a/srcomp/Settings.h b/srcomp/Settings.h
+--- a/srcomp/Settings.h	1969-12-31 19:00:00.000000000 -0500
++++ b/srcomp/Settings.h	2027-01-01 10:22:07.475525000 -0500
+@@ -0,0 +1,36 @@
++#pragma once
++// Serana Companion: combat stance by command for Serana (Dawnguard.esm) and comments on new places. No esp.
++#include <atomic>
++#include <string>
++
++namespace SC
++{
++	inline constexpr auto kIniPath = "Data/SKSE/Plugins/SeranaCompanion.ini";
++	inline constexpr auto kEsp = "Dawnguard.esm";
++
++	enum Stance : int { kWait = 0, kDefensive = 1, kFree = 2 };
++	inline std::atomic<int>  stance{ kDefensive };
++	inline std::atomic<bool> selfDefense{ true };     // in "wait" she still fights back if she herself is hit
++	inline std::atomic<int>  defendSecs{ 30 };        // how long a hit keeps her fighting in defensive mode
++	inline std::atomic<bool> skyrimNet{ true };
++	inline std::atomic<bool> curiosity{ true };
++	inline std::atomic<int>  curiosityPct{ 60 };      // chance she comments on a new place
++	inline std::atomic<int>  curiosityCdMin{ 3 };     // real minutes between comments
++	inline std::atomic<bool> notify{ true };
++
++	struct Status
++	{
++		bool        found = false;
++		bool        loaded = false;
++		bool        follower = false;
++		bool        inCombat = false;
++		bool        ordered = false;
++		std::string lastPlace;
++	};
++	Status      GetStatus();
++	void        SetStance(int a_stance, bool a_fromMenu);
++	const char* StanceName(int a_stance);
++	void        LoadSettings();
++	void        SaveSettings();
++	void        RegisterMenu();
++}
+diff -ruN a/srcomp/main.cpp b/srcomp/main.cpp
+--- a/srcomp/main.cpp	1969-12-31 19:00:00.000000000 -0500
++++ b/srcomp/main.cpp	2027-01-01 10:24:03.986770035 -0500
+@@ -0,0 +1,455 @@
++// Serana Companion: combat stance by command (wait for orders / defensive / free) and comments
++// on new places for Serana (Dawnguard.esm). SKSE only, works with any Serana replacer.
++#include "Settings.h"
++
++#include <cctype>
++
++namespace logger = SKSE::log;
++
++namespace
++{
++	constexpr std::uint32_t kSaveID = 'SRCP';
++	constexpr RE::FormID    kSeranaRef = 0x002B74;  // DLC1SeranaRef in Dawnguard.esm
++	constexpr RE::FormID    kSeranaNPC = 0x002B6C;  // DLC1Serana
++
++	RE::Actor*    g_serana = nullptr;
++	RE::TESNPC*   g_seranaBase = nullptr;
++	bool          g_skyrimNetFound = false;
++	float         g_baseAggression = 1.0f;
++	bool          g_baseRead = false;
++	bool          g_ordered = false;   // attack order until the fight ends
++	int           g_quietTicks = 0;
++	int           g_findTicks = 0;
++	std::chrono::steady_clock::time_point g_defendUntil{};
++	std::chrono::steady_clock::time_point g_lastCurious{};
++	std::string   g_lastPlace;
++	float         g_appliedAggression = -1.0f;
++
++	bool IsSeranaBase(RE::Actor* a)
++	{
++		if (!a || !g_seranaBase) return false;
++		auto b = a->GetActorBase();
++		return b == g_seranaBase || (b && b->faceNPC == g_seranaBase);
++	}
++
++	// Serana's reference normally is DLC1SeranaRef; if a mod replaced it, find her by her base NPC
++	void FindSerana()
++	{
++		if (g_serana && IsSeranaBase(g_serana)) return;
++		auto dh = RE::TESDataHandler::GetSingleton();
++		g_seranaBase = dh->LookupForm<RE::TESNPC>(kSeranaNPC, SC::kEsp);
++		if (auto r = dh->LookupForm<RE::Actor>(kSeranaRef, SC::kEsp); r && IsSeranaBase(r)) {
++			g_serana = r;
++			return;
++		}
++		if (auto lists = RE::ProcessLists::GetSingleton()) {
++			for (auto& h : lists->highActorHandles) {
++				auto a = h.get().get();
++				if (a && IsSeranaBase(a)) {
++					g_serana = a;
++					return;
++				}
++			}
++		}
++	}
++
++	RE::Actor* Serana() { return g_serana; }
++	bool       IsSerana(RE::Actor* a) { return a && g_serana && a == g_serana; }
++	bool       Here(RE::Actor* a) { return a && a->Is3DLoaded() && !a->IsDead(); }
++
++	void Notify(const std::string& s)
++	{
++		if (SC::notify) RE::DebugNotification(s.c_str());
++	}
++
++	// ------------------------------------------------------------ SkyrimNet
++	bool NetOn() { return SC::skyrimNet && g_skyrimNetFound; }
++
++	void NetEvent(const std::string& a_text)
++	{
++		auto a = Serana();
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!NetOn() || !a || !vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("serana_companion"), RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterEvent", args, cb);
++	}
++
++	void Narrate(const std::string& a_text)
++	{
++		auto a = Serana();
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!NetOn() || !a || !vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_text.c_str()), static_cast<RE::Actor*>(a), static_cast<RE::Actor*>(nullptr));
++		vm->DispatchStaticCall("SkyrimNetApi", "DirectNarration", args, cb);
++	}
++
++	void RegisterAction(const char* a_name, const char* a_desc, const char* a_prefix)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		const std::string elig = std::string(a_prefix) + "_IsEligible";
++		const std::string exec = std::string(a_prefix) + "_Execute";
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString(a_name), RE::BSFixedString(a_desc),
++			RE::BSFixedString("SeranaCompanion"), RE::BSFixedString(elig.c_str()),
++			RE::BSFixedString("SeranaCompanion"), RE::BSFixedString(exec.c_str()),
++			RE::BSFixedString(""), RE::BSFixedString("PAPYRUS"), static_cast<std::int32_t>(1), RE::BSFixedString("{}"),
++			RE::BSFixedString(""), RE::BSFixedString(""));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterAction", args, cb);
++	}
++
++	// ------------------------------------------------------------ combat
++	RE::Actor* PickTarget()
++	{
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (auto t = pc->GetActorRuntimeData().currentCombatTarget.get(); t && !t->IsDead()) return t.get();
++		auto lists = RE::ProcessLists::GetSingleton();
++		RE::Actor* best = nullptr;
++		float      bestD = 4000.0f;
++		for (auto& h : lists->highActorHandles) {
++			auto a = h.get().get();
++			if (!a || a->IsDead() || !a->Is3DLoaded() || a == g_serana) continue;
++			if (!a->IsHostileToActor(pc)) continue;
++			const float d = a->GetPosition().GetDistance(pc->GetPosition());
++			if (d < bestD) {
++				bestD = d;
++				best = a;
++			}
++		}
++		return best;
++	}
++
++	void StartCombat(RE::Actor* a, RE::Actor* t)
++	{
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm || !a || !t) return;
++		auto h = vm->GetObjectHandlePolicy()->GetHandleForObject(RE::Actor::FORMTYPE, a);
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(static_cast<RE::Actor*>(t));
++		vm->DispatchMethodCall(h, "Actor", "StartCombat", args, cb);
++	}
++
++	void SetAggression(RE::Actor* a, float v)
++	{
++		if (std::abs(g_appliedAggression - v) < 0.01f) return;
++		a->AsActorValueOwner()->SetActorValue(RE::ActorValue::kAggression, v);
++		g_appliedAggression = v;
++	}
++
++	void Tick()
++	{
++		if (!g_serana && ++g_findTicks >= 8) {  // look for her every 2 seconds until found
++			g_findTicks = 0;
++			FindSerana();
++		}
++		auto a = Serana();
++		auto pc = RE::PlayerCharacter::GetSingleton();
++		if (!a || !pc || !Here(a)) return;
++		if (!a->IsPlayerTeammate()) {  // only touch her while she follows you
++			if (g_appliedAggression >= 0.0f && g_baseRead) {
++				a->AsActorValueOwner()->SetActorValue(RE::ActorValue::kAggression, g_baseAggression);
++				g_appliedAggression = -1.0f;
++			}
++			return;
++		}
++		if (!g_baseRead) {
++			g_baseAggression = a->AsActorValueOwner()->GetBaseActorValue(RE::ActorValue::kAggression);
++			g_baseRead = true;
++		}
++		const int  st = SC::stance;
++		const auto now = std::chrono::steady_clock::now();
++
++		if (g_ordered) {
++			if (a->IsInCombat() || pc->IsInCombat()) g_quietTicks = 0;
++			else if (++g_quietTicks > 16) {
++				g_ordered = false;
++				logger::info("Attack order over");
++			}
++		}
++
++		if (st == SC::kFree || g_ordered) {
++			SetAggression(a, std::max(g_baseAggression, 1.0f));
++			return;
++		}
++		SetAggression(a, 0.0f);  // never starts a fight by herself
++		if (!a->IsInCombat()) return;
++		const bool defending = now < g_defendUntil;
++		if (st == SC::kDefensive && defending) return;
++		if (st == SC::kWait && defending && SC::selfDefense) return;
++		a->StopCombat();
++	}
++
++	void StartTimer()
++	{
++		std::thread([]() {
++			for (;;) {
++				std::this_thread::sleep_for(250ms);
++				if (auto task = SKSE::GetTaskInterface()) task->AddTask([]() { Tick(); });
++			}
++		}).detach();
++	}
++
++	// ------------------------------------------------------------ events
++	class Sinks :
++		public RE::BSTEventSink<RE::TESHitEvent>,
++		public RE::BSTEventSink<RE::TESActorLocationChangeEvent>
++	{
++	public:
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESHitEvent* e, RE::BSTEventSource<RE::TESHitEvent>*) override
++		{
++			auto sr = Serana();
++			if (!e || !sr || !e->target || !e->cause) return RE::BSEventNotifyControl::kContinue;
++			auto pc = RE::PlayerCharacter::GetSingleton();
++			auto target = e->target.get();
++			auto cause = e->cause.get();
++			if ((target == sr || target == pc) && cause != pc && cause != sr) {
++				auto ca = cause->As<RE::Actor>();
++				if (ca && !ca->IsPlayerTeammate()) {
++					if (SC::stance == SC::kDefensive || (SC::stance == SC::kWait && target == sr)) {
++						g_defendUntil = std::chrono::steady_clock::now() + std::chrono::seconds(SC::defendSecs.load());
++					}
++				}
++			}
++			return RE::BSEventNotifyControl::kContinue;
++		}
++
++		RE::BSEventNotifyControl ProcessEvent(const RE::TESActorLocationChangeEvent* e, RE::BSTEventSource<RE::TESActorLocationChangeEvent>*) override
++		{
++			if (!e || !e->newLoc || !e->actor || e->actor.get() != RE::PlayerCharacter::GetSingleton()) return RE::BSEventNotifyControl::kContinue;
++			auto sr = Serana();
++			if (!SC::curiosity || !sr || !Here(sr) || !sr->IsPlayerTeammate() || sr->IsInCombat()) return RE::BSEventNotifyControl::kContinue;
++			const std::string place = e->newLoc->GetName();
++			if (place.empty() || place == g_lastPlace) return RE::BSEventNotifyControl::kContinue;
++			const auto now = std::chrono::steady_clock::now();
++			if (now - g_lastCurious < std::chrono::minutes(SC::curiosityCdMin.load())) return RE::BSEventNotifyControl::kContinue;
++			static std::mt19937 rng{ std::random_device{}() };
++			if (std::uniform_int_distribution<int>(1, 100)(rng) > SC::curiosityPct) return RE::BSEventNotifyControl::kContinue;
++			g_lastCurious = now;
++			g_lastPlace = place;
++			Narrate(std::format("*Serana just arrived at {} with the player. After centuries sealed away, she looks around and reacts out loud in a short line: a dry remark, a memory of how things used to be, or quiet curiosity about what has changed.*", place));
++			logger::info("Comment on {}", place);
++			return RE::BSEventNotifyControl::kContinue;
++		}
++	};
++	Sinks g_sinks;
++
++	// ------------------------------------------------------------ papyrus natives (SkyrimNet)
++	bool Ready(RE::Actor* a) { return IsSerana(a) && Here(a) && NetOn(); }
++
++	bool Attack_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a) && a->IsPlayerTeammate(); }
++	void Attack_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
++	{
++		if (!Attack_IsEligible(nullptr, a)) return;
++		g_ordered = true;
++		g_quietTicks = 0;
++		SetAggression(a, std::max(g_baseAggression, 1.0f));
++		auto t = PickTarget();
++		if (t) StartCombat(a, t);
++		Notify(t ? std::format("Serana attacks {}!", t->GetDisplayFullName()) : std::string("Serana is ready to attack."));
++		logger::info("Attack order ({})", t ? t->GetDisplayFullName() : "no target yet");
++	}
++
++	bool Wait_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a); }
++	void Wait_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
++	{
++		if (!Ready(a)) return;
++		SC::SetStance(SC::kWait, false);
++		SKSE::GetTaskInterface()->AddTask([a]() { if (a->IsInCombat()) a->StopCombat(); });
++	}
++
++	bool Defend_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a); }
++	void Defend_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
++	{
++		if (Ready(a)) SC::SetStance(SC::kDefensive, false);
++	}
++
++	bool Free_IsEligible(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "") { return Ready(a); }
++	void Free_Execute(RE::StaticFunctionTag*, RE::Actor* a, RE::BSFixedString = "", RE::BSFixedString = "")
++	{
++		if (Ready(a)) SC::SetStance(SC::kFree, false);
++	}
++
++	RE::BSFixedString GetStatusText(RE::StaticFunctionTag*, RE::Actor* a)
++	{
++		if (!IsSerana(a) || !a->IsPlayerTeammate()) return "";
++		std::string s;
++		switch (SC::stance.load()) {
++		case SC::kWait:
++			s = "Serana's combat orders: she stays out of fights and only attacks when the player tells her to.";
++			break;
++		case SC::kDefensive:
++			s = "Serana's combat orders: she stays alert and only fights if the player or she gets attacked.";
++			break;
++		default:
++			s = "Serana's combat orders: she fights freely, attacking any enemy on her own.";
++			break;
++		}
++		if (g_ordered) s += " Right now she has orders to attack.";
++		return s;
++	}
++
++	bool RegisterNatives(RE::BSScript::IVirtualMachine* vm)
++	{
++		vm->RegisterFunction("GetStatusText", "SeranaCompanion", GetStatusText);
++		vm->RegisterFunction("Attack_IsEligible", "SeranaCompanion", Attack_IsEligible);
++		vm->RegisterFunction("Attack_Execute", "SeranaCompanion", Attack_Execute);
++		vm->RegisterFunction("Wait_IsEligible", "SeranaCompanion", Wait_IsEligible);
++		vm->RegisterFunction("Wait_Execute", "SeranaCompanion", Wait_Execute);
++		vm->RegisterFunction("Defend_IsEligible", "SeranaCompanion", Defend_IsEligible);
++		vm->RegisterFunction("Defend_Execute", "SeranaCompanion", Defend_Execute);
++		vm->RegisterFunction("Free_IsEligible", "SeranaCompanion", Free_IsEligible);
++		vm->RegisterFunction("Free_Execute", "SeranaCompanion", Free_Execute);
++		return true;
++	}
++
++	void RegisterSkyrimNet()
++	{
++		if (!g_skyrimNetFound) return;
++		auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
++		if (!vm) return;
++		RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> cb;
++		auto args = RE::MakeFunctionArguments(RE::BSFixedString("serana_status"), RE::BSFixedString("SeranaCompanion"), RE::BSFixedString("GetStatusText"));
++		vm->DispatchStaticCall("SkyrimNetApi", "RegisterDecorator", args, cb);
++		RegisterAction("SeranaAttack", "Serana only. Use when the player orders Serana to attack, charge, fight or go after an enemy right now.", "Attack");
++		RegisterAction("SeranaStandDown", "Serana only. Use when the player tells Serana to stay back, hold off, stand down, not fight, or wait for orders before fighting.", "Wait");
++		RegisterAction("SeranaStayAlert", "Serana only. Use when the player tells Serana to stay alert, be ready, or defend herself or the player only if danger comes.", "Defend");
++		RegisterAction("SeranaFightFreely", "Serana only. Use when the player tells Serana to fight freely, do her thing, or attack any enemy on her own from now on.", "Free");
++		logger::info("SkyrimNet actions and decorator registered");
++	}
++
++	void OnRevert(SKSE::SerializationInterface*)
++	{
++		g_ordered = false;
++		g_appliedAggression = -1.0f;
++		g_baseRead = false;
++		g_lastPlace.clear();
++		g_serana = nullptr;
++	}
++
++	void OnMessage(SKSE::MessagingInterface::Message* m)
++	{
++		if (m->type == SKSE::MessagingInterface::kDataLoaded) {
++			FindSerana();
++			g_skyrimNetFound = REX::W32::GetModuleHandleW(L"SkyrimNet") != nullptr;
++			if (auto src = RE::ScriptEventSourceHolder::GetSingleton()) {
++				src->AddEventSink<RE::TESHitEvent>(&g_sinks);
++				src->AddEventSink<RE::TESActorLocationChangeEvent>(&g_sinks);
++			}
++			SC::RegisterMenu();
++			StartTimer();
++			logger::info("Ready (Serana base {}, SkyrimNet {})", g_seranaBase != nullptr, g_skyrimNetFound);
++		}
++		if (m->type == SKSE::MessagingInterface::kPostLoadGame || m->type == SKSE::MessagingInterface::kNewGame) {
++			g_appliedAggression = -1.0f;
++			FindSerana();
++			RegisterSkyrimNet();
++		}
++	}
++
++	void SetupLog()
++	{
++		auto dir = logger::log_directory();
++		if (!dir) return;
++		auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>((*dir / "SeranaCompanion.log").string(), true);
++		auto log = std::make_shared<spdlog::logger>("global", std::move(sink));
++		log->set_level(spdlog::level::info);
++		log->flush_on(spdlog::level::info);
++		spdlog::set_default_logger(std::move(log));
++		spdlog::set_pattern("[%H:%M:%S] [%l] %v");
++	}
++
++	std::string Trim(std::string s)
++	{
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
++		while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
++		return s;
++	}
++
++	struct BoolKey { const char* key; std::atomic<bool>* value; };
++	struct IntKey { const char* key; std::atomic<int>* value; int lo, hi; };
++	const BoolKey kBools[] = { { "bSelfDefense", &SC::selfDefense }, { "bSkyrimNet", &SC::skyrimNet }, { "bCuriosity", &SC::curiosity },
++		{ "bNotify", &SC::notify } };
++	const IntKey kInts[] = { { "iStance", &SC::stance, 0, 2 }, { "iDefendSecs", &SC::defendSecs, 5, 120 },
++		{ "iCuriosityPct", &SC::curiosityPct, 0, 100 }, { "iCuriosityMinutes", &SC::curiosityCdMin, 1, 30 } };
++}
++
++namespace SC
++{
++	Status GetStatus()
++	{
++		Status s;
++		auto   a = Serana();
++		s.found = g_seranaBase != nullptr;
++		if (a) {
++			s.loaded = a->Is3DLoaded();
++			s.follower = a->IsPlayerTeammate();
++			s.inCombat = a->IsInCombat();
++		}
++		s.ordered = g_ordered;
++		s.lastPlace = g_lastPlace;
++		return s;
++	}
++
++	const char* StanceName(int a_stance)
++	{
++		return a_stance == kWait ? "Wait for orders" : a_stance == kDefensive ? "Defensive" : "Free";
++	}
++
++	void SetStance(int a_stance, bool a_fromMenu)
++	{
++		a_stance = std::clamp(a_stance, 0, 2);
++		const bool changed = stance.exchange(a_stance) != a_stance;
++		g_ordered = false;
++		SaveSettings();
++		if (!changed) return;
++		logger::info("Stance -> {}", StanceName(a_stance));
++		Notify(std::format("Serana: {}", StanceName(a_stance)));
++		if (!a_fromMenu) return;
++		SKSE::GetTaskInterface()->AddTask([a_stance]() {
++			NetEvent(a_stance == kWait ? "The player told Serana to stay out of fights and wait for orders." :
++			         a_stance == kDefensive ? "The player told Serana to stay alert and only fight if attacked." :
++			                                  "The player told Serana to fight freely.");
++		});
++	}
++
++	void LoadSettings()
++	{
++		std::ifstream f(kIniPath);
++		std::string   line;
++		while (std::getline(f, line)) {
++			const auto eq = line.find('=');
++			if (eq == std::string::npos || line.starts_with(";") || line.starts_with("[")) continue;
++			const auto k = Trim(line.substr(0, eq));
++			int        v = 0;
++			try { v = std::stoi(Trim(line.substr(eq + 1))); } catch (...) { continue; }
++			for (auto& s : kInts) if (k == s.key) *s.value = std::clamp(v, s.lo, s.hi);
++			for (auto& s : kBools) if (k == s.key) *s.value = v != 0;
++		}
++	}
++
++	void SaveSettings()
++	{
++		std::ofstream f(kIniPath, std::ios::trunc);
++		if (!f) return;
++		f << "[Serana Companion]\n; iStance: 0 wait for orders, 1 defensive, 2 free\n";
++		for (auto& s : kBools) f << s.key << " = " << int(s.value->load()) << "\n";
++		for (auto& s : kInts) f << s.key << " = " << s.value->load() << "\n";
++	}
++}
++
++SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
++{
++	SKSE::Init(a_skse);
++	SetupLog();
++	SC::LoadSettings();
++	SC::SaveSettings();
++	auto ser = SKSE::GetSerializationInterface();
++	ser->SetUniqueID(kSaveID);
++	ser->SetRevertCallback(OnRevert);
++	SKSE::GetPapyrusInterface()->Register(RegisterNatives);
++	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
++	logger::info("Serana Companion loaded");
++	return true;
++}
+diff -ruN a/xmake.lua b/xmake.lua
+--- a/xmake.lua	2027-01-01 10:22:02.971717228 -0500
++++ b/xmake.lua	2027-01-01 10:24:15.670762838 -0500
+@@ -231,3 +231,18 @@
+     add_files("spellctl/**.cpp")
+     add_includedirs("spellctl", "src")
+     set_pcxxheader("src/pch.h")
++
++-- Serana Companion (combat stance by command, comments on places)
++target("SeranaCompanion")
++    set_version("1.0.0")
++    add_deps("commonlibsse-ng")
++    add_rules("commonlibsse-ng.plugin", {
++        name = "SeranaCompanion",
++        author = "CorpseFarts",
++        description = "Serana: combat stance by command and comments on new places"
++    })
++
++    add_files("srcomp/**.cpp")
++    add_headerfiles("srcomp/**.h")
++    add_includedirs("srcomp", "src")
++    set_pcxxheader("src/pch.h")
